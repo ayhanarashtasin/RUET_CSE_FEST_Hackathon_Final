@@ -1,6 +1,6 @@
 # Golden Hour · Acceptance and failure tests
 
-**Status** — All checks below are planned. None has been executed by this documentation pack. Run them against the implementation. Mark a check passed only when you can point to observed evidence. Identify simulated tests, local Runner runs and deployment checks separately.
+**Status** — This file says what each check has to show. What was really run, and with which result, is in the [evidence register](#evidence-register). A check that isn't mentioned there was not run on its own. Mark a check passed only when you can point to observed evidence. Identify simulated tests, local Runner runs and deployment checks separately.
 
 ## Test order for a six-hour build
 
@@ -71,7 +71,17 @@ Record one row per check or run. Keep identifying data, credentials and restrict
 
 | Check | Environment and build | Speed | Expected and observed result | Evidence | Status |
 |---|---|---|---|---|---|
-| First connection | Local Runner | To set | Awaiting implementation | None | Pending |
-| Full run | Local Runner | 9 s per city minute | Awaiting implementation | None | Pending |
-| Full run with the Docker image | Same image as Render, on a laptop | 9 s per city minute | Awaiting implementation | None | Pending |
-| Deployment | Public build | As supplied | Awaiting implementation | None | Pending |
+| First connection | Backend on a laptop | – | **Check connection** gives `200` and `Us to you: connected`. Every joining bank gets connected, then `RUN_STARTED` arrives. An event sent twice is saved and handled once | `test-1`, `tests/test_s1.py` | Passed |
+| Both full problems at the same time | Docker image with Render's limits (0.1 CPU, 512 MB), on a laptop | 9 s per city minute | `test-7` closed 5 of 5 cases, `test-8` 9 of 9. Every freeze and release is the same at the City. No case froze more than it could trace | R-57, R-58. Earlier R-48, R-47 | Passed |
+| The same with the last build | Docker image with Render's limits (0.1 CPU, 512 MB), on a laptop, commit `7012be2` | 4 s per city minute | The same outcomes and the same frozen amounts as at 9 s | R-61, R-62 | Passed |
+| Every other practice problem | Docker image with Render's limits (0.1 CPU, 512 MB), on a laptop | 4 s per city minute | Every case closed, and the City shows the same freezes | `test-1` R-53, `test-2` R-59, `test-3` R-54, `test-4` R-51, `test-5` R-60, `test-6` R-52 | Passed |
+| Backend killed for 30 seconds | Backend on a laptop, in the middle of `test-8` | 4 s per city minute | The City sent the missed events again. Nothing was frozen twice, and 9 of 9 cases closed | R-43, `tests/test_cases.py` | Passed |
+| The City's clock stops for 3 minutes | Docker image with Render's limits (0.1 CPU, 512 MB), on a laptop, in the middle of both full problems. Not planned: the laptop's lid was closed | 9 s per city minute | The City's clock stopped and ours went on. All 14 cases closed, but two of them as `LOST` although their money could have been saved: our time was 21 city minutes ahead | R-55, R-56 | Failed, then fixed |
+| Our clock is 21 city minutes ahead | Docker image with Render's limits (0.1 CPU, 512 MB), on a laptop. Set on purpose in the middle of both full problems | 9 s per city minute | Corrected within 25 seconds. Every outcome and every frozen amount is the same as in the earlier runs without this fault | R-57, R-58, `tests/test_cases.py clock` | Passed |
+| Notices (T16) | Docker image with Render's limits (0.1 CPU, 512 MB), on a laptop | – | A notice was added, replaced and removed. The next answer to a customer followed each change, and the answer of another bank stayed the same | Portal and `tests/test_s7.py` | Passed |
+| Officer correction | Docker image with Render's limits (0.1 CPU, 512 MB), on a laptop | 4 s per city minute | An officer marked a closed case as wrong. A later case with the same pattern was examined again, and its timeline says so | R-50, correction 9 | Passed |
+| Private logs | The logs of five containers, each with several runs | – | No phone number and no key in 3,570 lines | `tests/audit_logs.py` | Passed |
+| Money map | Docker image with Render's limits (0.1 CPU, 512 MB), on a laptop | – | The map shows the transfers and freezes of real cases, without account numbers of other banks | Portal, `tests/test_s7.py` | Passed |
+| Linked cases | Made-up rows only. No practice problem has two cases that share a receiving account | – | Two cases with one shared receiver are linked, and an officer of a bank outside the other case sees no link | `tests/test_s7.py` | Not seen in a real run |
+| Deployment | Render, Neon `main` | – | `/health` and a connection check give `200`, a wrong key gives `401`. The three judge accounts can sign in, and the log shows the right database | Render log | Passed. No run has reached Render yet: the practice City is on a laptop |
+| Staying awake | Render, free plan | – | Render stops a free service after 15 minutes without a request. The service calls its own public address every 5 minutes. With no other call from us it ran on for more than 35 minutes, without a stop or a restart | `stay_awake` in the Render log | Passed |
