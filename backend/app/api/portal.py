@@ -25,23 +25,24 @@ CASE = f"""
     FROM cases c JOIN runs r USING(run_key)
     LEFT JOIN LATERAL (
         SELECT step_type,city_time FROM case_steps s WHERE s.case_id=c.id
-        AND s.run_key=c.run_key AND s.visible_banks ? %(bank)s
+        AND s.run_key=c.run_key AND jsonb_typeof(s.visible_banks)='array' AND s.visible_banks ? %(bank)s
         ORDER BY seq DESC,s.id DESC LIMIT 1
     ) last_step ON true
-    WHERE c.involved_banks ? %(bank)s
+    WHERE jsonb_typeof(c.involved_banks)='array' AND c.involved_banks ? %(bank)s
 """
 HOLDS = f"""
     SELECT f.case_id,f.bank_id,f.amount,f.status,f.started_city_at,f.expires_city_at,
            CASE WHEN f.bank_id=%(bank)s THEN f.account_id END AS account_id,
            CASE WHEN f.bank_id=%(bank)s THEN f.freeze_id END AS freeze_id,
            CASE WHEN f.bank_id=%(bank)s THEN f.basis_doc_id END AS basis_doc_id,
-           f.kind,{RUN}
+           CASE WHEN f.bank_id=%(bank)s THEN f.kind END AS kind,{RUN}
     FROM freezes f JOIN runs r USING(run_key)
     LEFT JOIN cases c ON c.id=f.case_id AND c.run_key=f.run_key
-    WHERE ((f.case_id IS NULL AND f.bank_id=%(bank)s) OR c.involved_banks ? %(bank)s)
+    WHERE ((f.case_id IS NULL AND f.bank_id=%(bank)s) OR
+           (jsonb_typeof(c.involved_banks)='array' AND c.involved_banks ? %(bank)s))
 """
 STEPS = """
-    SELECT s.seq,s.city_time,s.step_type,s.bank_id,s.result_status,
+    SELECT s.id,s.seq,s.city_time,s.step_type,s.bank_id,s.result_status,
            CASE WHEN s.bank_id=%(bank)s OR s.bank_id IS NULL THEN s.title END AS title,
            CASE WHEN s.bank_id=%(bank)s OR s.bank_id IS NULL THEN s.reason END AS reason,
            CASE WHEN s.bank_id=%(bank)s OR s.bank_id IS NULL THEN s.uncertainty END AS uncertainty,
@@ -50,7 +51,7 @@ STEPS = """
            a.amount
     FROM case_steps s LEFT JOIN actions a ON a.id=s.action_id
     AND a.run_key=s.run_key AND a.case_id=s.case_id
-    WHERE s.case_id=%(id)s AND s.run_key=%(run)s AND s.visible_banks ? %(bank)s
+    WHERE s.case_id=%(id)s AND s.run_key=%(run)s AND jsonb_typeof(s.visible_banks)='array' AND s.visible_banks ? %(bank)s
     ORDER BY s.seq,s.id
 """
 
@@ -97,7 +98,7 @@ async def detail(case_id: int, user=Depends(officer)):
         for m in messages:
             m["attachments"] = [
                 {k: f.get(k) for k in ("id","name","content_type")}
-                for f in m["attachments"] if isinstance(f, dict)
+                for f in (m["attachments"] or []) if isinstance(f, dict)
             ]
         evidence = await rows("""
             SELECT e.message_id,e.kind,e.evidence_id,e.file_name,e.text,e.received_city_at

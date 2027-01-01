@@ -21,6 +21,8 @@ def request(method, path, token="", expected=200, **body):
     headers = {"Authorization": "Bearer " + token} if token else {}
     res = http.request(method, "/api/" + path, headers=headers, json=body or None)
     assert res.status_code == expected, (method, path, res.status_code, expected)
+    if res.is_success:
+        assert res.headers.get("cache-control") == "no-store"
     return res.json()
 
 
@@ -141,6 +143,14 @@ def check(conn):
     private, shared = fixtures(conn)
     path = f"portal/cases/{shared}"
     request("GET", path, neon + "x", 401)
+    request("GET", path, expected=401)
+    request("GET", "admin/people", expected=401)
+    request("PATCH", "admin/banks/NEON", bcb, 403, status="approved")
+    request("GET", f"admin/cases/{private}", neon, 403)
+    request("GET", "admin/activity?failures=true", neon, 403)
+    assert "password_hash" not in str(request("GET", "admin/people", admin))
+    assert password not in str(request("POST", "auth/signup", expected=422, role="admin",
+                                       email=email, password=password, bank_id="BCB"))
     request("GET", "portal/cases", admin, 403)
     request("GET", "admin/people", bcb, 403)
     request("GET", f"portal/cases/{private}", neon, 404)
@@ -174,6 +184,10 @@ def check(conn):
     request("POST", "auth/signup", expected=422, email=email, password=password, bank_id="OTHER")
     who = request("POST", "auth/signup", expected=201, email=email, password=password, bank_id="BCB")
     assert who["status"] == "pending"
+    request("POST", "auth/signup", expected=409, email=email.upper(), password=password, bank_id="NEON")
+    request("POST", "auth/login", expected=401, email=email, password=secrets.token_hex(16))
+    encoded = conn.execute("SELECT password_hash FROM users WHERE id=%s", (who["id"],)).fetchone()[0]
+    assert encoded.startswith("scrypt-v1$") and password not in encoded
     token = request("POST", "auth/login", email=email, password=password)["token"]
     blocked(token, private)
     person = f"admin/people/{who['id']}"

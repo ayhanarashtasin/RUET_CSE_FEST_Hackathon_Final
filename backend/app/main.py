@@ -66,4 +66,12 @@ if (dist / "index.html").is_file():
 
     @app.get("/", include_in_schema=False)
     async def index():
-        return FileResponse(dist / "index.html", headers={"Cache-Control": "no-cache"})
+        return FileResponse(dist / "index.html", headers={
+            "Cache-Control": "no-store",
+            "Content-Security-Policy": (
+                "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; "
+                "object-src 'none'; form-action 'self'"
+            ),
+            "Referrer-Policy": "no-referrer",
+            "X-Content-Type-Options": "nosniff",
+        })

@@ -44,6 +44,7 @@ export async function api<T>(
 
 export function useRecords<T>(path: string, interval = 15000) {
   const [record, set] = useState<{ path: string; data: T }>();
+  const [receivedAt, received] = useState(0);
   const [error, fail] = useState("");
   const [revision, bump] = useState(0);
   useEffect(() => {
@@ -53,6 +54,7 @@ export function useRecords<T>(path: string, interval = 15000) {
       try {
         const data = await api<T>(path);
         if (live) {
+          received(performance.now());
           set({ path, data });
           fail("");
         }
@@ -73,6 +75,7 @@ export function useRecords<T>(path: string, interval = 15000) {
   return {
     data: record?.path === path ? record.data : undefined,
     error,
+    receivedAt,
     refresh: () => bump((n) => n + 1),
   };
 }

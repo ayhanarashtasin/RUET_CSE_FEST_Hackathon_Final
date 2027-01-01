@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import {
   ArrowLeft,
   ChevronRight,
@@ -16,6 +16,7 @@ type Run = {
   city_run_id: string;
   epoch: number;
   city_now: string | null;
+  seconds_per_minute: number | null;
   ends_at: string | null;
   run_status: string;
 };
@@ -95,12 +96,37 @@ type Detail = {
   }[];
 };
 
+// Anchor to the last database snapshot, never the laptop wall clock.
+function useElapsed(receivedAt: number) {
+  const [tick, setTick] = useState(0);
+  useEffect(() => {
+    const timer = window.setInterval(() => setTick(performance.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  return Math.max(0, tick - receivedAt);
+}
+function advance<T extends Run>(row: T, elapsedMs: number): T {
+  if (row.run_status !== "running" || !row.city_now || !row.seconds_per_minute)
+    return row;
+  const now =
+    Date.parse(row.city_now) + (elapsedMs * 60) / row.seconds_per_minute;
+  return {
+    ...row,
+    city_now: new Date(
+      Math.min(now, row.ends_at ? Date.parse(row.ends_at) : Infinity),
+    ).toISOString(),
+  };
+}
+
 const run = (r: Run) =>
   r.city_run_id + " · " + "Epoch " + r.epoch + " / " + r.run_status;
 const active = (h: Hold) =>
   h.status === "ACTIVE" &&
   !elapsed(h) &&
-  !(h.kind === "TEMPORARY" && h.run_status === "ended");
+  !(
+    (h.kind === "TEMPORARY" || (!h.kind && !!h.expires_city_at)) &&
+    h.run_status === "ended"
+  );
 const elapsed = (h: Hold) =>
   !!h.expires_city_at &&
   !!h.city_now &&
@@ -108,7 +134,8 @@ const elapsed = (h: Hold) =>
 const urgent = (h: Hold) =>
   h.run_status !== "ended" &&
   (h.status === "UNDER_REVIEW" ||
-    (h.kind === "TEMPORARY" && ["STARTING", "ACTIVE"].includes(h.status)));
+    ((h.kind === "TEMPORARY" || (!h.kind && !!h.expires_city_at)) &&
+      ["STARTING", "ACTIVE"].includes(h.status)));
 function deadline(h: Run, at: string) {
   const remaining = h.city_now
     ? (Date.parse(at) - Date.parse(h.city_now)) / 60000
@@ -180,8 +207,10 @@ export function Worklist() {
   const [filter, choose] = useState("All");
   const [query, search] = useState("");
   const { data } = state;
+  const elapsedMs = useElapsed(state.receivedAt);
   if (!data) return <Loading {...state} />;
-  const { cases, holds } = data;
+  const cases = data.cases.map((c) => advance(c, elapsedMs));
+  const holds = data.holds.map((h) => advance(h, elapsedMs));
   const grouped = new Map<number, Hold[]>();
   for (const h of holds) {
     if (h.case_id == null) continue;
@@ -203,6 +232,14 @@ export function Worklist() {
         .toLowerCase()
         .includes(query.toLowerCase().trim()),
   );
+  const nearest = holds
+    .filter((h) => urgent(h) && h.expires_city_at && h.city_now)
+    .sort(
+      (a, b) =>
+        Date.parse(a.expires_city_at) -
+        Date.parse(a.city_now!) -
+        (Date.parse(b.expires_city_at) - Date.parse(b.city_now!)),
+    )[0];
   const matching = new Map(results.map((c) => [c.id, c]));
   return (
     <>
@@ -227,6 +264,23 @@ export function Worklist() {
           Active freezes<b>{holds.filter(active).length}</b>
         </div>
       </div>
+      {nearest && (
+        <div className="priority">
+          <Clock3 size={21} />
+          <div>
+            <strong>
+              {nearest.bank_id} {money(nearest.amount)}
+            </strong>{" "}
+            <Badge value={nearest.status} />
+            <p>{deadline(nearest, nearest.expires_city_at)}</p>
+          </div>
+          {nearest.case_id && (
+            <a href={"#cases/" + nearest.case_id}>
+              View case <ChevronRight size={16} />
+            </a>
+          )}
+        </div>
+      )}
       <section className="panel">
         <div className="tools">
           <div className="filters">
@@ -349,6 +403,7 @@ export function CasePage({
     7000,
   );
   const { data } = state;
+  const elapsedMs = useElapsed(state.receivedAt);
   const back = (
     <a href={admin ? "#cost" : "#cases"} className="back">
       <ArrowLeft size={16} />
@@ -363,14 +418,16 @@ export function CasePage({
       </>
     );
   const {
-    case: c,
-    holds,
+    case: snapshot,
+    holds: initialHolds,
     steps,
     transfers,
     actions,
     messages,
     evidence,
   } = data;
+  const c = advance(snapshot, elapsedMs);
+  const holds = initialHolds.map((h) => advance(h, elapsedMs));
   return (
     <>
       {back}
@@ -402,7 +459,10 @@ export function CasePage({
             {!steps.length && <Empty>No visible steps yet.</Empty>}
             <ol>
               {steps.map((s, i) => (
-                <li className="step" key={i}>
+                <li
+                  className={"step" + (s.uncertainty ? " uncertain" : "")}
+                  key={i}
+                >
                   <small>
                     <Clock3 size={14} />
                     {stamp(s.city_time)} · {s.bank_id || "Case"} · {s.step_type}
@@ -416,7 +476,15 @@ export function CasePage({
                   )}
                   {!!s.doc_refs?.length && (
                     <p>
-                      <a href="#documents">Documents</a> · {refs(s.doc_refs)}
+                      <a
+                        href={
+                          "#documents/" +
+                          encodeURIComponent(String(s.doc_refs[0]))
+                        }
+                      >
+                        Documents
+                      </a>{" "}
+                      · {refs(s.doc_refs)}
                     </p>
                   )}
                   {!!s.evidence_refs?.length && (

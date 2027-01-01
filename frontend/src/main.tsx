@@ -97,7 +97,15 @@ function App() {
         return <Activity failures={page === "failures"} />;
       return <Access banks={page === "banks"} />;
     }
-    if (page === "documents") return <Documents />;
+    if (page === "documents") {
+      let initial = "";
+      try {
+        initial = decodeURIComponent(id || "");
+      } catch {
+        /* malformed bookmark */
+      }
+      return <Documents initial={initial} />;
+    }
     if (page === "notices") return <Notices />;
     return page === "cases" && detail ? <CasePage id={id} /> : <Worklist />;
   }

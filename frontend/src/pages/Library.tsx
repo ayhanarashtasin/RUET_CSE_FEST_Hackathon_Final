@@ -27,9 +27,9 @@ type Document = {
   city_run_id: string;
   epoch: number;
 };
-export function Documents() {
+export function Documents({ initial = "" }: { initial?: string }) {
   const state = useRecords<Document[]>("portal/documents", 30000);
-  const [query, search] = useState("");
+  const [query, search] = useState(initial);
   const [source, filter] = useState("All");
   if (!state.data) return <Loading {...state} />;
   const docs = state.data.filter(
