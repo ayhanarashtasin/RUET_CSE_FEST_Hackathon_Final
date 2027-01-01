@@ -22,3 +22,9 @@ frontend/dist/
 .DS_Store
 Thumbs.db
 *.log
+
+# Local browser captures and test output
+.playwright-mcp/
+playwright-report/
+test-results/
+coverage/

@@ -1,85 +1,122 @@
 # Golden Hour
 
-One service for the five fictional banks of Byte City. People report stolen money, and the service has to find it and ask the banks to freeze the right amount before it is cashed out. Built for RUET CSE Fest 2K27, Mission 02. All data is fictional.
+**Autonomous fraud investigation for five fictional banks**
 
-## What works now
+RUET CSE Fest 2K27 · Byte City · Mission 02
 
-- **Messages:** people write in Bangla, Banglish or English, sometimes with a scanned SMS or police report. Thefts, requests to lift a freeze and questions about other people's accounts become cases. Everything else gets a direct answer in the person's language.
-- **Cases:** each case runs to its end without a person. The service finds the payment in the banks' records, follows the money from account to account, decides for each receiver whether it looks honest, and asks that bank to freeze only the stolen amount that is still there.
-- **Bank rules:** all 97 official documents are loaded. The rules in force at that minute decide which evidence, approval, limit or channel a request needs. A rule that changes during a run counts for that run only, also for freezes of closed cases.
-- **Explanations:** every step is saved with its reason, documents and evidence, as it happens.
-- **Failures:** events are saved before they are answered. After a crash the service fetches what it missed and carries on. A freeze request without an answer is looked up in the bank's list before it is sent again, so money isn't frozen twice.
-- Logs contain no keys, tokens, phone numbers or customer text.
-- **Portals:** the admin approves and suspends people, and sees activity, failures and what the models cost. An officer sees only the cases of their own bank: the timeline, freezes, a map of the money, linked cases and the official documents. Officers can write notices for customers and mark a decision in a closed case as wrong. Before a later, similar case closes, that point is then checked a second time.
+[Open the portal](https://golden-hour-stcc.onrender.com/) · [Check service health](https://golden-hour-stcc.onrender.com/health) · [Architecture diagrams](docs/ARCHITECTURE_DIAGRAMS.md) · [Test evidence](TEST_PLAN.md#evidence-register) · [Operations](RUNBOOK.md)
 
-A language model only reads: it turns messages and scans into data. Permissions, amounts, evidence and deadlines are plain code. If no model answers, simple rules in code read the text.
+Golden Hour investigates a reported theft before the money leaves the banking system. It checks who is asking, follows transfers across **BCB, DOEL, NEON, OHB and SKY**, and asks banks to protect only the supported amount still within reach. A case proceeds automatically, even when every officer is offline.
 
-[docs/ARCHITECTURE_DIAGRAMS.md](docs/ARCHITECTURE_DIAGRAMS.md) shows how the parts fit together, [RUNBOOK.md](RUNBOOK.md) how to release, restart and check it, and [AGENTS.md](AGENTS.md) the latest state.
+| Interface | What to expect |
+| --- | --- |
+| [Officer and administrator sign-in](https://golden-hour-stcc.onrender.com/) | Use the event credentials supplied privately to judges. |
+| `POST https://golden-hour-stcc.onrender.com/events` | Authenticated City delivery. Use the exact path without a trailing slash. Opening it in a browser sends GET and returns 405. |
+| [GET /health](https://golden-hour-stcc.onrender.com/health) | Checks the service and its database connection. |
 
-## Open the portals on a laptop
+## Architecture
 
-You need Node 24. In `frontend/`, run `npm ci` and `npm run build`, then start the backend as described below and open <http://127.0.0.1:8000/>. The first start creates one admin, one BCB officer and one NEON officer from `JWT_SECRET` and the three `SEED_*` email and password pairs in `.env`. Suspensions survive a restart.
+A single Docker image serves the React application and runs FastAPI with six asynchronous workers. Neon Postgres holds the event inbox, work queue and case history, so a process restart can resume an investigation.
 
-While you work on the screens, `npm run dev` in `frontend/` shows changes at once. Its proxy expects the backend on port 8001. The portal checks `tests/test_s6.py` and `tests/test_s7.py` also use port 8001. Run them only while nobody else uses the `dev` database: for a moment they suspend NEON.
+```mermaid
+flowchart TD
+    City["Byte City · five banks"] -->|Authenticated events| Door["FastAPI · POST /events"]
+    Door -->|Commit before acknowledgement| Inbox[("Postgres · inbox and jobs")]
+    Inbox -->|Claim with a lease| Workers["Six async workers"]
+    Workers --> Engine["Case engine"]
+    Engine <-->|Extract claims and read scans| Models["Gemini and Groq"]
+    Rules["Official documents and run updates"] --> Engine
+    Engine -->|Verify, trace and decide| Actions["City API client"]
+    Actions -->|Lookups, holds, releases and replies| City
+    Engine <-->|Save decisions and reconcile results| Ledger[("Postgres · case history and costs")]
+    Ledger --> Access["FastAPI · role and bank checks"]
+    Access --> Bank["Officer portal"]
+    Access --> Admin["Admin portal"]
+    Bank -->|Bank notices| FAQ["Customer questions only"]
+    FAQ --> Actions
+```
 
-## Run it on a laptop
+[Detailed flows](docs/ARCHITECTURE_DIAGRAMS.md) cover case decisions, restart recovery, data visibility and officer corrections.
 
-You need [uv](https://docs.astral.sh/uv/) and Docker.
+### How a case moves
 
-1. Start the Test Runner:
+1. **Receive and deduplicate.** Save the event and its job together. The source, City run ID and epoch distinguish separate runs even when the City reuses an ID.
+2. **Establish authority.** Read Bangla, Banglish and English messages, PDFs and scans. Check claims against bank records before disclosing information or acting.
+3. **Trace the loss.** Follow splits and onward payments. Account for legitimate activity, prior reservations and funds that already moved. A shared destination is a lead, never proof of wrongdoing.
+4. **Apply the current rule.** Check the relevant official document, evidence, approval requirements and city-time deadline. Program logic controls amounts and permissions. A bank can require approval through its API without waiting for a portal user.
+5. **Reconcile and explain.** Look up uncertain requests before resending. Reassess temporary holds and policy changes, release mistaken holds and record the outcome, evidence, reply and estimated model cost.
 
-   ```powershell
-   docker run -d --rm --name byte-city-runner -p 127.0.0.1:12027:12027 --add-host=host.docker.internal:host-gateway naim145/byte-city-test-runner
-   ```
+See [fraud decisions](FRAUD_DECISIONS.md), [delivery and recovery](ARCHITECTURE.md) and the [City API contract](BYTE_CITY_API.md).
 
-2. Open <http://localhost:12027>, register the team with the event API URL `http://host.docker.internal:8000/events`, and copy the key.
-3. Copy `.env.example` to `.env`. Fill in `CITY_KEY`, the `DATABASE_URL` of the Neon branch `dev`, and a `SOURCE_LABEL` that no other computer uses.
-4. Start the backend from `backend/`:
+## Inspect a case
 
-   ```powershell
-   uv run uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload --loop asyncio:SelectorEventLoop
-   ```
+| Role | Walkthrough |
+| --- | --- |
+| Officer | Open **Worklist**, filter by **Urgent** or **Unsure**, then select a case. Follow the timeline and money map. Compare each request with the recorded freeze status. |
+| Officer | Open **Documents** for read-only City and bank rules. **Notices** affect ordinary customer answers only. A correction on a closed case can trigger another check in a later similar case. |
+| Administrator | Use **People** and **Banks** to manage access. Review **Activity** and **Failures**, then open **Model cost** to reconcile case estimates and shared spend. |
 
-   Keep `--loop` on Windows. Without it every database query fails.
+The server checks both officer and bank approval on every protected request. Case membership and step visibility are separate checks. Messages and file evidence remain scoped to the receiving bank. Suspending portal access leaves autonomous processing running. See [portal policy](PORTALS.md).
 
-The log must show the right database and your own label, for example `db=ep-spring-waterfall source=laptop1`. The tables are created at the first start.
+## Run locally
 
-## Check it
+Use [uv](https://docs.astral.sh/uv/), Python 3.11, Node.js 24 and a development Postgres database. Run the following from the repository root in PowerShell.
 
-| What | How | Expected |
-|---|---|---|
-| Alive, with its database | <http://localhost:8000/health> | `{"status":"ok","database":"ok"}` |
-| Self-checks | In `backend/`, each with `uv run python`: `tests/test_s1.py`, `tests/test_rules.py`, `tests/test_intake.py`, `tests/test_tracer.py`, `tests/test_cases.py` | Each ends with "passed". They use the `dev` database and a stand-in City, call no model, and delete their own rows |
-| Connection | **Check connection** in the Runner's dashboard | `Us to you: connected` |
-| A real run | Start `test-1` in the dashboard | Every joining bank connects, then the clock starts |
-| Repeated event | Open a sent event, press **Send again** | The log shows `duplicate=True`, and nothing happens twice |
+```powershell
+if (!(Test-Path .env)) { Copy-Item .env.example .env }
+```
 
-## Run the Docker image
+Set the City connection, development database URL, unique `SOURCE_LABEL`, model credentials, `JWT_SECRET` and three judge account pairs in the private file. Use Neon **dev** locally. Only Render uses **main**. Keep all credentials out of source control.
+
+```powershell
+Set-Location frontend
+npm ci
+npm run build
+Set-Location ../backend
+uv sync --locked
+uv run uvicorn app.main:app --host 0.0.0.0 --port 8001 --reload --loop asyncio:SelectorEventLoop
+```
+
+Open [the local portal](http://127.0.0.1:8001/). Keep the selector loop on Windows for the async database driver. The first start creates the tables and missing judge accounts. For frontend development, run `npm run dev` in a separate terminal under `frontend/`. The Vite proxy targets port 8001.
+
+### Docker
+
+Stop the local server first. From the repository root, build and run the image with the same resource limits used in the competition rehearsal.
 
 ```powershell
 docker build -t golden-hour .
-docker run --rm -p 8000:8000 --env-file .env -e CITY_URL=http://host.docker.internal:12027 golden-hour
+docker run --rm --name golden-hour --memory=512m --cpus=0.1 -p 8001:8001 --env-file .env -e PORT=8001 -e CITY_URL=http://host.docker.internal:12027 golden-hour
 ```
 
-Render uses the same image and sets `PORT` itself. It needs the variables from [.env.example](.env.example), with the Neon branch `main` and `SOURCE_LABEL=live`. [RUNBOOK.md](RUNBOOK.md) has the release steps.
+This example assumes the practice City is running on the host. Configure its callback as `http://host.docker.internal:8001/events`. See [Runner setup](BYTE_CITY_API.md) and [deployment and restart instructions](RUNBOOK.md) for the separate environments.
 
-## Where things are
+## Verification
 
-| File in `backend/app/` | What it does |
-|---|---|
-| `api/events.py` | Checks the key, finds the right run, saves the event and its job |
-| `worker.py` | Runs the jobs, tries again after a failure, picks up work after a crash |
-| `city_client.py` | Calls Byte City, at most 8 requests a second per run |
-| `domain/decisions.py` | What to do with a message, and what to do next in a case |
-| `domain/cases.py` | One case: its timeline, its actions at the banks, and their results |
-| `domain/tracer.py`, `domain/judge.py` | Follow the money, and decide whether a receiver looks honest |
-| `domain/rules.py` | The official bank rules, and how a rule change is read |
-| `domain/intake.py`, `domain/texts.py` | Read messages, answers and files, and write the replies |
-| `llm/router.py` | Asks a language model, tries the next one if it fails, and records the cost |
-| `schema.sql`, `db.py` | The tables and the connection pool |
-| `logging_utils.py` | The only way to log. Removes private data |
-| `config.py`, `main.py` | Settings, start and stop, `/health` |
+Run checks from `backend/`. The database-backed suites require development credentials. Run the portal suites during an idle development window because the isolation test briefly suspends NEON portal access.
 
-`scripts/prepare_documents.py` reads the 97 documents from Byte City into `data/prepared_documents.json`. Run it again if Byte City's library changes.
+| Scope | Command |
+| --- | --- |
+| Delivery, retries and private logging | `uv run python tests/test_s1.py` |
+| Official rules and document updates | `uv run python tests/test_rules.py` |
+| Message and file handling | `uv run python tests/test_intake.py` |
+| Transfer attribution and recipient checks | `uv run python tests/test_tracer.py` |
+| Theft, restart, clock drift, policy changes and corrections | `uv run python tests/test_cases.py` |
+| Portal access and redaction on port 8001 | `uv run python tests/test_s6.py` |
+| Linked cases, feedback and log checks on port 8001 | `uv run python tests/test_s7.py` |
+| Read-only audit of completed runs | `uv run python tests/test_s8.py` to list runs, then supply `--event` and `--cases` |
 
-The plan and the rules start in [AGENTS.md](AGENTS.md).
+**Recorded rehearsal results.** Both full practice problems closed all 14 cases at nine real seconds per city minute. The faster repeat closed all 14 with matching outcomes and active amounts. These are local Runner results. See the [evidence register](TEST_PLAN.md#evidence-register) for the tested conditions, failure scenarios and coverage limits.
+
+## Repository guide
+
+| Path | Responsibility |
+| --- | --- |
+| [backend/app/api](backend/app/api) | Event intake, signed sessions, administration and officer access |
+| [backend/app/domain](backend/app/domain) | Case lifecycle, bank rules, transfer tracing, decisions and corrections |
+| [backend/app/worker.py](backend/app/worker.py) · [schema.sql](backend/app/schema.sql) | Durable scheduling, job leases and persistence |
+| [backend/app/llm](backend/app/llm) | Structured extraction, fallback providers and cost estimates |
+| [frontend/src](frontend/src) | React, TypeScript and Tailwind portal views |
+| [data](data) · [document preparation](scripts/prepare_documents.py) | Baseline library of 97 official documents |
+| [backend/tests](backend/tests) | Standalone checks and run audits |
+
+[Requirements](PRD.md) · [Technical stack](STACK.md) · [Implementation plan](TASKS.md) · [Team handoff](AGENTS.md)

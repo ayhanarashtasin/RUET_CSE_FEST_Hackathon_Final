@@ -9,3 +9,13 @@ CamScanner*
 **/node_modules
 frontend/dist
 *.log
+
+# Keep test and development artifacts outside the build context
+.playwright-mcp
+**/playwright-report
+**/test-results
+**/coverage
+backend/tests
+docs
+scripts
+*.md
