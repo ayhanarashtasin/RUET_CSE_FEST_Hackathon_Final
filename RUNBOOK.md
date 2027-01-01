@@ -29,7 +29,7 @@ The hosting provider and commands are team choices. Fill these rows from the act
 
 | Required information | Team entry |
 |---|---|
-| Platform, service name and deployed revision | Pending deployment |
+| Platform, service name and deployed revision | Render free web service `golden-hour` (Docker, Singapore), `https://golden-hour-stcc.onrender.com`. Deployed revision: fill in after the last push before 4 PM |
 | Exact stop command or console steps for backend and worker | Pending deployment |
 | Exact restart command or console steps using the same version | Pending deployment |
 | How to confirm persistent storage and source identity are unchanged | Pending deployment |
