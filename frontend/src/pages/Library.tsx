@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useState, type FormEvent, type ReactNode } from "react";
 import {
   Search,
   Plus,
@@ -27,6 +27,480 @@ type Document = {
   city_run_id: string;
   epoch: number;
 };
+
+const PDF_META_KEYS = new Set([
+  "Reference",
+  "Number",
+  "Issued",
+  "In force from",
+  "Replaces",
+  "Kept by",
+  "To be read with",
+  "Effective from",
+]);
+
+function inline(text: string): ReactNode[] {
+  const parts: ReactNode[] = [];
+  const re = /\*\*([^*]+)\*\*|`([^`]+)`/g;
+  let last = 0;
+  let match: RegExpExecArray | null;
+  let k = 0;
+  while ((match = re.exec(text))) {
+    if (match.index > last) parts.push(text.slice(last, match.index));
+    if (match[1] !== undefined) parts.push(<strong key={k++}>{match[1]}</strong>);
+    else if (match[2] !== undefined) parts.push(<code key={k++}>{match[2]}</code>);
+    last = re.lastIndex;
+  }
+  if (last < text.length) parts.push(text.slice(last));
+  return parts;
+}
+
+function splitTableRow(line: string): string[] {
+  return line
+    .trim()
+    .replace(/^\|/, "")
+    .replace(/\|$/, "")
+    .split("|")
+    .map((c) => c.trim());
+}
+
+function isTableSep(line: string): boolean {
+  return /^\|?(\s*:?-{2,}:?\s*\|)+\s*:?-{2,}:?\s*\|?$/.test(line.trim());
+}
+
+function renderMarkdown(raw: string): ReactNode {
+  const lines = raw.replace(/\r\n?/g, "\n").split("\n");
+  const blocks: ReactNode[] = [];
+  let i = 0;
+  let key = 0;
+
+  while (i < lines.length) {
+    const line = lines[i];
+    const trimmed = line.trim();
+
+    if (!trimmed) {
+      i++;
+      continue;
+    }
+
+    if (/^-{3,}$/.test(trimmed)) {
+      blocks.push(<hr key={key++} />);
+      i++;
+      continue;
+    }
+
+    const heading = trimmed.match(/^(#{1,4})\s+(.+)$/);
+    if (heading) {
+      const level = heading[1].length;
+      const cls = level === 1 ? "doc-h1" : level === 2 ? "doc-h2" : "doc-h3";
+      blocks.push(
+        <div key={key++} role="heading" aria-level={level + 2} className={cls}>
+          {inline(heading[2])}
+        </div>,
+      );
+      i++;
+      continue;
+    }
+
+    // Standalone bold subheading, e.g. **At the door**
+    const boldHeading = trimmed.match(/^\*\*([^*]+)\*\*$/);
+    if (boldHeading && boldHeading[1].length <= 80 && !/[.।]$/.test(boldHeading[1])) {
+      blocks.push(
+        <div key={key++} role="heading" aria-level={4} className="doc-h3">
+          {boldHeading[1]}
+        </div>,
+      );
+      i++;
+      continue;
+    }
+
+    // Markdown table
+    if (trimmed.includes("|") && i + 1 < lines.length && isTableSep(lines[i + 1])) {
+      const headers = splitTableRow(trimmed);
+      i += 2;
+      const rows: string[][] = [];
+      while (i < lines.length && lines[i].trim().includes("|") && lines[i].trim() !== "") {
+        rows.push(splitTableRow(lines[i]));
+        i++;
+      }
+      blocks.push(
+        <div className="doc-table-wrap" key={key++}>
+          <table className="doc-table">
+            <thead>
+              <tr>
+                {headers.map((h, ci) => (
+                  <th key={ci}>{inline(h)}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((r, ri) => (
+                <tr key={ri}>
+                  {headers.map((_, ci) => (
+                    <td key={ci}>{inline(r[ci] || "")}</td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>,
+      );
+      continue;
+    }
+
+    // Bullet list
+    if (/^[-*•]\s+/.test(trimmed)) {
+      const items: string[] = [];
+      while (i < lines.length) {
+        const t = lines[i].trim();
+        const m = t.match(/^[-*•]\s+(.+)$/);
+        if (m) {
+          items.push(m[1]);
+          i++;
+        } else if (t && /^\s{2,}/.test(lines[i]) && items.length) {
+          items[items.length - 1] += " " + t;
+          i++;
+        } else {
+          break;
+        }
+      }
+      blocks.push(
+        <ul className="doc-ul" key={key++}>
+          {items.map((item, idx) => (
+            <li key={idx}>{inline(item)}</li>
+          ))}
+        </ul>,
+      );
+      continue;
+    }
+
+    // Numbered list (1. ... with optional indented continuation/translation paragraphs)
+    if (/^\d+\.\s+/.test(trimmed)) {
+      const items: { num: string; paras: string[] }[] = [];
+      while (i < lines.length) {
+        const t = lines[i].trim();
+        const m = t.match(/^(\d+)\.\s+(.+)$/);
+        if (m) {
+          items.push({ num: m[1], paras: [m[2]] });
+          i++;
+          continue;
+        }
+        if (!t) {
+          // Check if next non-empty line is an indented continuation or the next numbered item
+          let peek = i + 1;
+          while (peek < lines.length && !lines[peek].trim()) peek++;
+          if (
+            peek < lines.length &&
+            /^\s{2,}/.test(lines[peek]) &&
+            !/^\s*[-*•]\s/.test(lines[peek]) &&
+            !/^\s*\d+\.\s/.test(lines[peek])
+          ) {
+            i = peek;
+            items[items.length - 1].paras.push(lines[i].trim());
+            i++;
+            continue;
+          }
+          if (peek < lines.length && /^\d+\.\s+/.test(lines[peek].trim())) {
+            i = peek;
+            continue;
+          }
+          break;
+        }
+        if (/^\s{2,}/.test(lines[i]) && items.length) {
+          items[items.length - 1].paras[items[items.length - 1].paras.length - 1] +=
+            " " + t;
+          i++;
+          continue;
+        }
+        break;
+      }
+      blocks.push(
+        <ol className="doc-ol" key={key++}>
+          {items.map((item, idx) => (
+            <li key={idx} value={Number(item.num)}>
+              {item.paras.map((p, pi) => (
+                <p key={pi} className={pi > 0 ? "doc-alt" : undefined}>
+                  {inline(p)}
+                </p>
+              ))}
+            </li>
+          ))}
+        </ol>,
+      );
+      continue;
+    }
+
+    // Numbered sub-clause (e.g. "1.1 Every freeze..." or Bangla "১.১ মালিকের...")
+    const clause = trimmed.match(/^((?:\d+|[০-৯]+)\.(?:\d+|[০-৯]+))\s+(.+)$/);
+    if (clause) {
+      let body = clause[2];
+      i++;
+      while (
+        i < lines.length &&
+        lines[i].trim() &&
+        !/^(#{1,4}\s|[-*•]\s|\d+\.\s|(?:\d+|[০-৯]+)\.(?:\d+|[০-৯]+)\s|---|\|)/.test(
+          lines[i].trim(),
+        )
+      ) {
+        body += " " + lines[i].trim();
+        i++;
+      }
+      blocks.push(
+        <div className="doc-clause" key={key++}>
+          <span className="doc-clause-num">{clause[1]}</span>
+          <p>{inline(body)}</p>
+        </div>,
+      );
+      continue;
+    }
+
+    // Regular paragraph
+    const para: string[] = [trimmed];
+    i++;
+    while (
+      i < lines.length &&
+      lines[i].trim() &&
+      !/^(#{1,4}\s|[-*•]\s|\d+\.\s|(?:\d+|[০-৯]+)\.(?:\d+|[০-৯]+)\s|---|\*\*[^*]+\*\*$)/.test(
+        lines[i].trim(),
+      ) &&
+      !(lines[i].includes("|") && i + 1 < lines.length && isTableSep(lines[i + 1]))
+    ) {
+      para.push(lines[i].trim());
+      i++;
+    }
+    blocks.push(<p key={key++}>{inline(para.join(" "))}</p>);
+  }
+
+  return <div className="doc-prose">{blocks}</div>;
+}
+
+function isPdfSpecialLine(line: string): boolean {
+  return (
+    /^Page\s+\d+\s+of\s+\d+$/i.test(line) ||
+    /^\d+\.\s+\S/.test(line) ||
+    /^\d+\.\d+$/.test(line) ||
+    /^\d+\.\d+\s+\S/.test(line) ||
+    /^[•\-*]\s+/.test(line) ||
+    PDF_META_KEYS.has(line)
+  );
+}
+
+function shouldJoinPdfLine(prev: string, next: string): boolean {
+  if (!prev || !next || isPdfSpecialLine(next)) return false;
+  if (/^[a-z(,]/.test(next)) return true;
+  return prev.length >= 58 && !/[.!?:]$/.test(prev);
+}
+
+function renderPdf(doc: Document): ReactNode {
+  const rawLines = doc.raw_text.replace(/\r\n?/g, "\n").split("\n").map((l) => l.trim());
+
+  // Strip running page header/footer noise and extract top letterhead metadata pairs.
+  const meta: [string, string][] = [];
+  const bodyLines: string[] = [];
+  const seenMeta = new Set<string>();
+  const skipHeader = new Set(
+    [doc.doc_id, doc.title, "Manual", "Circular", "Schedule", "Byte City Bank", "Old Harbour Bank"].filter(
+      Boolean,
+    ),
+  );
+
+  let inHeader = true;
+  for (let i = 0; i < rawLines.length; i++) {
+    const line = rawLines[i];
+    if (!line) {
+      if (!inHeader && bodyLines.length && bodyLines[bodyLines.length - 1] !== "") {
+        bodyLines.push("");
+      }
+      continue;
+    }
+
+    // Drop "Page X of Y" and its paired running "In force from ..." header line.
+    if (/^Page\s+\d+\s+of\s+\d+$/i.test(line)) {
+      if (i + 1 < rawLines.length && /^In force from\s+/i.test(rawLines[i + 1])) i++;
+      continue;
+    }
+    if (inHeader && /^In force from\s+/i.test(line)) continue;
+    if (inHeader && /^Established\s+\d{4}$/i.test(line)) continue;
+    if (inHeader && skipHeader.has(line)) continue;
+
+    // Pair key/value metadata lines (Reference / Issued / In force from / Replaces / Kept by / To be read with)
+    if (PDF_META_KEYS.has(line) && i + 1 < rawLines.length && rawLines[i + 1] && !PDF_META_KEYS.has(rawLines[i + 1])) {
+      const val = rawLines[i + 1];
+      const sig = `${line}:${val}`;
+      if (!seenMeta.has(sig)) {
+        meta.push([line, val]);
+        seenMeta.add(sig);
+      }
+      i++;
+      continue;
+    }
+
+    // Drop repeated running page banner like "OH-M03 Limits on Payments and Cash"
+    if (
+      !inHeader &&
+      (line === `${doc.doc_id} ${doc.title}` ||
+        line === "Old Harbour Bank" ||
+        line === "Byte City Bank" ||
+        /^In force from\s+\d/i.test(line))
+    ) {
+      continue;
+    }
+
+    inHeader = false;
+    bodyLines.push(line);
+  }
+
+  const blocks: ReactNode[] = [];
+  let key = 0;
+  let i = 0;
+
+  while (i < bodyLines.length) {
+    const line = bodyLines[i];
+    if (!line) {
+      i++;
+      continue;
+    }
+
+    // Skip raw Table of Contents block ("Contents" followed by alternating "1. Section" + page number)
+    if (line === "Contents") {
+      i++;
+      while (i < bodyLines.length) {
+        if (/^\d+\.\s+/.test(bodyLines[i]) && i + 1 < bodyLines.length && /^\d+$/.test(bodyLines[i + 1])) {
+          i += 2;
+        } else {
+          break;
+        }
+      }
+      continue;
+    }
+
+    // Numbered section heading: "1. Freezing an account"
+    if (/^\d+\.\s+\S/.test(line) && line.length <= 90) {
+      blocks.push(
+        <div key={key++} role="heading" aria-level={4} className="doc-h2">
+          {line}
+        </div>,
+      );
+      i++;
+      continue;
+    }
+
+    // Standalone or inline numbered clause: "1.1" followed by text
+    const soloClause = line.match(/^(\d+\.\d+)$/);
+    const inlineClause = line.match(/^(\d+\.\d+)\s+(.+)$/);
+    if (soloClause || inlineClause) {
+      const num = (soloClause || inlineClause)![1];
+      let text = inlineClause ? inlineClause[2] : "";
+      i++;
+      if (!text && i < bodyLines.length && bodyLines[i]) {
+        text = bodyLines[i];
+        i++;
+      }
+      while (i < bodyLines.length && shouldJoinPdfLine(text, bodyLines[i])) {
+        text += " " + bodyLines[i];
+        i++;
+      }
+      blocks.push(
+        <div className="doc-clause" key={key++}>
+          <span className="doc-clause-num">{num}</span>
+          <p>{text}</p>
+        </div>,
+      );
+      continue;
+    }
+
+    // Bullet list ("• ...")
+    if (/^[•\-*]\s+/.test(line)) {
+      const items: string[] = [];
+      while (i < bodyLines.length) {
+        const m = bodyLines[i].match(/^[•\-*]\s+(.+)$/);
+        if (m) {
+          let text = m[1];
+          i++;
+          while (i < bodyLines.length && shouldJoinPdfLine(text, bodyLines[i])) {
+            text += " " + bodyLines[i];
+            i++;
+          }
+          items.push(text);
+        } else {
+          break;
+        }
+      }
+      blocks.push(
+        <ul className="doc-ul" key={key++}>
+          {items.map((item, idx) => (
+            <li key={idx}>{item}</li>
+          ))}
+        </ul>,
+      );
+      continue;
+    }
+
+    // Paragraph (rejoining soft PDF line wraps without collapsing short table cells)
+    let text = line;
+    i++;
+    while (i < bodyLines.length && shouldJoinPdfLine(text, bodyLines[i])) {
+      text += " " + bodyLines[i];
+      i++;
+    }
+    const leadIn = text.match(/^(What [a-z ]{2,24}\.|Note\.|Important\.|Summary\.)\s+(.+)$/);
+    if (leadIn) {
+      blocks.push(
+        <p key={key++}>
+          <strong>{leadIn[1]}</strong> {leadIn[2]}
+        </p>,
+      );
+    } else if (/^(What [a-z ]{2,24}|Note|Important|Summary)\.$/.test(text)) {
+      blocks.push(
+        <div key={key++} role="heading" aria-level={4} className="doc-h3">
+          {text.replace(/\.$/, "")}
+        </div>,
+      );
+    } else {
+      blocks.push(<p key={key++}>{text}</p>);
+    }
+  }
+
+  return (
+    <div className="doc-prose">
+      {meta.length > 0 && (
+        <dl className="doc-meta-grid">
+          {meta.map(([k, v], idx) => (
+            <div key={idx}>
+              <dt>{k}</dt>
+              <dd>{v}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
+      {blocks}
+    </div>
+  );
+}
+
+function DocBody({ doc }: { doc: Document }) {
+  if (!doc.raw_text?.trim()) {
+    return <p className="doc-empty">Document text has not been extracted yet.</p>;
+  }
+  const fmt = (doc.source_format || "").toUpperCase();
+  return fmt === "PDF" || fmt === "SCAN"
+    ? renderPdf(doc)
+    : renderMarkdown(doc.raw_text);
+}
+
+function languageLabel(lang: string): string {
+  if (!lang) return "";
+  return lang
+    .split(",")
+    .map((p) => {
+      const t = p.trim().toLowerCase();
+      if (t === "en") return "English";
+      if (t === "bn") return "Bangla";
+      return t.toUpperCase();
+    })
+    .join(" · ");
+}
+
 export function Documents({ initial = "" }: { initial?: string }) {
   const state = useRecords<Document[]>("portal/documents", 30000);
   const [query, search] = useState(initial);
@@ -60,15 +534,22 @@ export function Documents({ initial = "" }: { initial?: string }) {
               </button>
             ))}
           </div>
-          <div className="field">
-            <Search size={17} />
-            <input
-              type="search"
-              aria-label="Search documents"
-              placeholder="Search ID, run or text"
-              value={query}
-              onChange={(e) => search(e.target.value)}
-            />
+          <div className="doc-tools-right">
+            <span className="doc-count">
+              {docs.length === state.data.length
+                ? `${docs.length} documents`
+                : `${docs.length} of ${state.data.length}`}
+            </span>
+            <div className="field">
+              <Search size={17} />
+              <input
+                type="search"
+                aria-label="Search documents"
+                placeholder="Search ID, run or text"
+                value={query}
+                onChange={(e) => search(e.target.value)}
+              />
+            </div>
           </div>
         </div>
         {!docs.length && (
@@ -79,18 +560,19 @@ export function Documents({ initial = "" }: { initial?: string }) {
           </Empty>
         )}
         {docs.map((d) => (
-          <details key={d.id}>
-            <summary className="row">
-              <FileText size={20} />
-              <div className="grow">
-                <strong>
-                  {d.doc_id} · {d.title || d.bank_id}
-                </strong>
+          <details key={d.id} className="doc-item">
+            <summary className="row doc-summary">
+              <FileText size={20} className="doc-icon" />
+              <div className="grow min-w-0">
+                <div className="doc-title-line">
+                  <span className="doc-id">{d.doc_id}</span>
+                  <strong>{d.title || d.bank_id}</strong>
+                </div>
                 <p>
                   {d.bank_id} ·{" "}
                   {d.baseline
                     ? "Baseline"
-                    : (d.city_run_id || "Update") + " · Epoch " + d.epoch}{" "}
+                    : (d.city_run_id || "Update") + " · Epoch " + d.epoch}
                   {d.effective_from && " · Effective " + d.effective_from}
                 </p>
               </div>
@@ -105,22 +587,28 @@ export function Documents({ initial = "" }: { initial?: string }) {
                         : "Unverified"
                 }
               />
-              <ChevronDown size={18} />
+              <ChevronDown size={18} className="doc-chevron" />
             </summary>
-            <article>
-              <small>
-                {[
-                  d.source_format,
-                  d.language,
-                  d.supersedes_doc_id && "Replaces " + d.supersedes_doc_id,
-                  d.withdrawn_at && "Withdrawn " + stamp(d.withdrawn_at),
-                ]
-                  .filter(Boolean)
-                  .join(" · ")}
-              </small>
-              <div className="whitespace-pre-wrap max-w-prose leading-7 my-4">
-                {d.raw_text || "Document text has not been extracted yet."}
+            <article className="doc-sheet">
+              <div className="doc-pills">
+                {d.source_format && (
+                  <span className="doc-pill">{d.source_format}</span>
+                )}
+                {d.language && (
+                  <span className="doc-pill">{languageLabel(d.language)}</span>
+                )}
+                {d.supersedes_doc_id && (
+                  <span className="doc-pill">
+                    Replaces {d.supersedes_doc_id}
+                  </span>
+                )}
+                {d.withdrawn_at && (
+                  <span className="doc-pill warn">
+                    Withdrawn {stamp(d.withdrawn_at)}
+                  </span>
+                )}
               </div>
+              <DocBody doc={d} />
             </article>
           </details>
         ))}
