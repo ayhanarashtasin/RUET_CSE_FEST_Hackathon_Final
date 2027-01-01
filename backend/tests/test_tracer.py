@@ -176,6 +176,22 @@ async def check_loop_and_same_minute():
     assert here(result) == {"NB-2": 0, "DW-3": 0, "OH-4": 16_000, "BC-1": 5_000, "NB-8": 13_000} and result.nodes["NB-8"].depth == 1
 
 
+async def check_order_within_a_minute():
+    """OH-4 is known first, so the trace meets the last payment before it knows that DW-3 has stolen money."""
+    city = mule_city()
+    first, second = city.pay("20:55", "BC-1", "OH-4", 13_000), city.pay("21:00", "BC-1", "NB-2", 31_000)
+    city.pay("21:05", "NB-2", "DW-3", 31_000)
+    city.pay("21:05", "DW-3", "OH-4", 31_000)
+    assert here(await follow(city, "21:10", first, second)) == {"OH-4": 44_000, "NB-2": 0, "DW-3": 0}
+    # NB-5 is known first and lists the 20:10 payment, but DW-3 got the money before it paid NB-5.
+    city = mule_city(own=0)
+    city.open("DW-3", own=0)
+    refs = [city.pay("20:00", "BC-1", "NB-5", 13_000), city.pay("20:05", "BC-1", "DW-3", 4_500), city.pay("20:06", "BC-1", "NB-2", 31_000)]
+    city.pay("20:10", "NB-2", "DW-3", 31_000)
+    city.pay("20:10", "DW-3", "NB-5", 35_500)
+    assert here(await follow(city, "20:20", *refs)) == {"NB-5": 48_500, "DW-3": 0, "NB-2": 0}
+
+
 async def check_freezes_and_own_money():
     """The account has plenty of its own money. After our freeze a cash-out must come out of that."""
     city = mule_city(own=71_000)
@@ -405,7 +421,7 @@ async def check_releases():
 
 
 async def main():
-    for check in (check_split_and_commission, check_two_victims_in_one_mule, check_two_victims_in_one_payment, check_loop_and_same_minute, check_freezes_and_own_money,
+    for check in (check_split_and_commission, check_two_victims_in_one_mule, check_two_victims_in_one_payment, check_loop_and_same_minute, check_order_within_a_minute, check_freezes_and_own_money,
                   check_unconnected_bank, check_lookup, check_debits, check_claims, check_mules, check_honest_receivers, check_semester_fee, check_releases):
         await check()
         print(f"ok  {check.__name__}")

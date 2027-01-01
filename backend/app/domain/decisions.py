@@ -24,7 +24,7 @@ from .tracer import Lookup, Node, Trace, find_debits, trace
 LOOK_AGAIN = 2  # city minutes, while money can still move. Events wake a case earlier
 LAST_CALL = 2.5  # city minutes before the end of the run: every case is closed now
 TEMPORARY_LASTS = 20  # city minutes. NB-C14 says 30, but the bank ended it after 20 in every run (BYTE_CITY_API.md §4)
-RENEW_BEFORE = 8  # city minutes before a temporary freeze ends. A renewal takes 6
+RENEW_BEFORE = 10  # city minutes before a temporary freeze ends. A renewal takes 6, and a restart may cost a few more
 STARTS_AFTER = {"DOEL": 2}  # city minutes. Until then an accepted freeze protects nothing (BYTE_CITY_API.md §4)
 WATCH = 20  # city minutes
 TRIES = 4  # freeze requests for one account, if the bank keeps refusing
@@ -350,6 +350,8 @@ async def theft(case: Case) -> float | None:
             kind = "DISPUTE" if facts.how == "PAID_FOR_GOODS" else "NOT_THEFT"
             return await finish(case, facts, "REJECTED", kind, [*refs, *claim.evidence], claim.reason)
 
+    await case.note(why=claim.reason)
+
     # 2. Where is the money, and who holds it?
     money = await follow(case, debits)
     verdicts = await judge_all(case, money)
@@ -428,7 +430,8 @@ async def save_trace(case: Case, money: Trace, verdicts: dict[str, Verdict]) -> 
             out = e.to_account == "CASH"
             await case.step(f"edge:{e.ref}", "TRACE", f"{taka(e.stolen)} {'was taken out in cash' if out else f'moved on to {e.to_bank}'}", e.reason,
                             banks=[e.from_bank, e.to_bank], bank=e.from_bank, evidence=[e.ref])
-    await case.note(edges={e.ref: e.stolen for e in edges})
+    path = [f"{e.ref} {taka(e.stolen)} from {e.from_bank} to {'cash' if e.to_account == 'CASH' else e.to_bank} at {e.at:%H:%M}" for e in edges]
+    await case.note(edges={e.ref: e.stolen for e in edges}, path=path)
     await case.involve(*(b for e in edges for b in (e.from_bank, e.to_bank)))
     for account, v in verdicts.items():
         node = money.nodes[account]
@@ -600,7 +603,8 @@ async def finish(case: Case, facts: Facts, outcome: str, text: str, evidence: li
         text = "REPORT_RECEIVED"  # CN-02 2.3: somebody else learns only that the report was received
     freezes = [f"{taka(f['amount'])} at {f['bank_id']} under {f['basis_doc_id']} ({f['freeze_id']}, {f['status'].lower()}, {f['kind'].lower()})" for f in case.freezes]
     refused = [f"{a['bank_id']}: {a['rejection_reason']}" for a in case.actions if a["status"] == "rejected" and a["rejection_reason"]]
-    report = {"Reported": taka(amount) if amount else "no amount", "Result": reason, "Path of the money": ", ".join(case.state.get("edges", {})),
+    report = {"Reported": taka(amount) if amount else "no amount", "Result": reason, "Why": case.state.get("why") if case.state.get("why") != reason else "",
+              "Path of the money": "; ".join(case.state.get("path", [])),
               "Freezes": "; ".join(freezes), "Not frozen": "; ".join(honest), "Refused requests": "; ".join(refused),
               "Still uncertain": case.row["uncertainty_note"]}
     said = [e["evidence_id"] for e in case.evidence]

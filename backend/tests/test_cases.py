@@ -1,4 +1,4 @@
-"""Self-check for the case engine: uv run python tests/test_cases.py [theft] [rule_change] [restart]   (needs the dev database)
+"""Self-check for the case engine: uv run python tests/test_cases.py [theft] [rule_change] [restart] [split]   (needs the dev database)
 
 A small stand-in City plays the bank. It can do what the real Runner does only now and then: lose an answer (504), be down (503),
 change a rule after a case is closed. No model is called. Everything it writes is deleted at the end.
@@ -261,6 +261,21 @@ async def check_restart() -> None:
     assert city.cases["K-1"]["closed"]["outcome"] == "RECOVERED"
 
 
+async def check_split() -> None:
+    """More than DOEL takes in one request: two equal requests, each with its own key, and together exactly the stolen amount."""
+    city = StandInCity()
+    city.answers = {"HOW_IT_HAPPENED": "keu phone kore code nilo"}
+    await begin(city)
+    del city.transfers["TX-1"]
+    city.accounts["DW-3"] = account("DOEL", "PERSONAL", "collector", balance=100500)
+    city.pay("TX-3", START + timedelta(minutes=9), "BC-1", "DW-3", 100000)
+    await report(city, ref="TX-3")
+    await city.later(10)
+    sent = {key: city.actions[action]["body"]["amount"] for key, action in city.keys.items() if city.actions[action]["type"] == "REQUEST_FREEZE"}
+    assert list(sent.values()) == [50000, 50000] and len(city.freezes) == 2, (sent, city.freezes)
+    assert city.cases["K-1"]["closed"]["outcome"] == "RECOVERED", city.cases
+
+
 async def no_model_message(_run, message, _files) -> Claims:
     return Claims(intent="THEFT", language="banglish", how="NOT_ME", amount=60000, transfer_ids=[message["transfer_ref"]])
 
@@ -278,7 +293,7 @@ async def main() -> None:
     worker._recovery_started = True
     await db.start()
     try:
-        for check in [c for c in (check_theft, check_rule_change, check_restart) if not sys.argv[1:] or c.__name__.removeprefix("check_") in sys.argv[1:]]:
+        for check in [c for c in (check_theft, check_rule_change, check_restart, check_split) if not sys.argv[1:] or c.__name__.removeprefix("check_") in sys.argv[1:]]:
             started = time.perf_counter()
             await check()
             print(f"ok  {check.__name__} ({time.perf_counter() - started:.0f} s): {check.__doc__}", flush=True)

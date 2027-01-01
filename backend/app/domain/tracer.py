@@ -7,10 +7,11 @@ Everyday payments belong to the owner's own money, in both directions.
 import asyncio
 import heapq
 import re
+from collections import Counter
 from collections.abc import Collection, Iterable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from itertools import count
+from itertools import count, takewhile
 
 CASH = "CASH"
 EVERYDAY = 1_000  # Tk. Shopping, bills and small loans between friends stay below this
@@ -237,14 +238,33 @@ async def trace(
     honest: accounts whose own payments are not followed, because a shop may spend what it earned.
     held: what this case has frozen and still holds, as (account, amount, since). That money can't have left.
     """
+    # Times have whole minutes, so the order within one is only known from the list of each account. If a replay
+    # opens an account whose list disagrees, it starts again with those payments later in their minute. That is rare.
+    held, late = list(held), Counter()
+    for _ in range(10):
+        result, early = await _replay(look, debits, honest, held, late)
+        if not early:
+            break
+        late.update(early)
+    return result
+
+
+async def _replay(look: Lookup, debits: list[dict], honest: Collection[str], held: list[tuple], late: Counter) -> tuple[Trace, set[str]]:
+    """The trace, and the payments it took too early in their minute."""
     result = Trace(sum(d["amount"] for d in debits), 0, {}, [], frozenset(d["from_account"] for d in debits))
-    nodes, debit_refs, held = result.nodes, {d["ref"] for d in debits}, list(held)
+    nodes, debit_refs, early = result.nodes, {d["ref"] for d in debits}, set()
     money: dict[str, _Money] = {}
-    queue: list[tuple[datetime, int, dict]] = []
-    turn, done = count(), set()  # times have whole minutes: within one, the bank's own order counts
+    queue: list[tuple[datetime, int, int, dict]] = []
+    turn, waiting, done = count(), set(), set()
 
     def expect(transfer: dict) -> None:
-        heapq.heappush(queue, (when(transfer), next(turn), transfer))
+        waiting.add(transfer["ref"])
+        heapq.heappush(queue, (when(transfer), late[transfer["ref"]], next(turn), transfer))
+
+    def too_early(transfer: dict, rows: list[dict]) -> bool:
+        """Does the bank list another payment of that minute before this one, and is that still waiting?"""
+        before = takewhile(lambda row: row["ref"] != transfer["ref"], rows)
+        return any(row["ref"] in waiting and row["ref"] not in done and row["at"] == transfer["at"] for row in before)
 
     async def reach(transfer: dict, depth: int) -> None:
         """Opens an account that stolen money reaches for the first time, and expects its later payments."""
@@ -252,6 +272,9 @@ async def trace(
         record, rows = await asyncio.gather(look.account(account), look.transfers(account))
         place = next((i for i, row in enumerate(rows) if row["ref"] == transfer["ref"]), None)
         later = rows[place + 1:] if place is not None else [row for row in rows if when(row) > when(transfer)]
+        early.update(row["ref"] for row in later if row["ref"] in done)
+        if too_early(transfer, rows):
+            early.add(transfer["ref"])
         now = record.get("balance")
         if now is None:  # a bank that isn't connected: at least what it took in and did not pay out
             now = sum(month["in"] - month["out"] for month in record["monthly"])
@@ -268,11 +291,16 @@ async def trace(
     for debit in sorted(debits, key=when):
         expect(debit)
     while queue:
-        at, _, t = heapq.heappop(queue)
+        at, _, _, t = heapq.heappop(queue)
         if t["ref"] in done:
             continue
-        done.add(t["ref"])
         source, target, amount = t["from_account"], t["to_account"], t["amount"]
+        # The limit only matters if two lists contradict each other.
+        if late[t["ref"]] < 50 and any(too_early(t, nodes[account].transfers) for account in (source, target) if account in nodes):
+            late[t["ref"]] += 1
+            expect(t)
+            continue
+        done.add(t["ref"])
         first = t["ref"] in debit_refs
         parts, since = [(amount, first)], None
         if not first and source in money and source not in honest and source not in result.victims and nodes[source].reached >= EVERYDAY:
@@ -299,7 +327,7 @@ async def trace(
             frozen = sum(f["amount"] for f in node.record["freezes"] if f["status"] in HOLDING)
             node.here = min(node.here, node.record["balance"] - frozen)
         node.here = max(0, node.here)
-    return result
+    return result, early
 
 
 def _reason(target: str, amount: int, stolen: int, stayed: timedelta | None) -> str:

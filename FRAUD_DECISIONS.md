@@ -104,7 +104,7 @@ If several accounts hold stolen money, act on wallets first, then on the largest
 |---|---|
 | 0 | Save the end time (minute 20) on the freeze record |
 | As soon as the evidence is there | `CONFIRM_FREEZE` (3 minutes). Up to 25,000 the trace is enough, so confirm at once |
-| 12 | No police report yet: renew the freeze. Send `REQUEST_FREEZE` with `NB-C14` again on the same case, with a new key (about 6 minutes). Minute 14 is the latest. After `"renewed": true`, start counting again |
+| 10 | No police report yet: renew the freeze. Send `REQUEST_FREEZE` with `NB-C14` again on the same case, with a new key (about 6 minutes). Minute 14 is the latest. After `"renewed": true`, start counting again |
 | 16 | Last safe minute to send a confirm |
 
 **Near the end of the run** (`ends_at`):

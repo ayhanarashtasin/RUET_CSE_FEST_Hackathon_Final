@@ -500,6 +500,9 @@ _TOPICS = [
     app version update অ্যাপ সংস্করণ
     offer cashback অফার ক্যাশব্যাক
     locker লকার
+    send sending pathano pathate pathaite pathaile pathabo পাঠানো পাঠাতে পাঠালে
+    withdraw withdrawal cash tolar tulte uthate তোলা তুলতে উঠাতে ক্যাশ
+    remittance foreign abroad bidesh রেমিট্যান্স বিদেশ
     certificate sonod shonod সনদ
     statement স্টেটমেন্ট বিবরণী
     pin password পিন
@@ -589,7 +592,7 @@ async def _answer_from(run_key: str, message: dict, claims: Claims, at: datetime
     newest = sorted((d for d in documents if "-N" in d["doc_id"] and d["bank_id"] == message["bank"]), key=lambda d: str(d["effective_from"]))[-4:]
     chosen = [passage for document in reversed(newest) for passage in _passages(document)]
     others = [passage for document in documents if document not in newest for passage in _passages(document)]
-    chosen += _relevant(question, others, 6)
+    chosen += _relevant(question, others, 12)
     passages = [f"notice by the bank tonight: {title}\n{text}" for title, text in own] + [f"{title}\n{text}" for title, text in chosen]
     if not passages:
         return unknown

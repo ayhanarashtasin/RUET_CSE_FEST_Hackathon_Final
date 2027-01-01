@@ -9,7 +9,7 @@ dependencies = [
     "psycopg-pool>=3.3.4",
     "psycopg[binary]>=3.3.11",
     "pydantic>=2.14.4",
-    "pymupdf>=2.3",
+    "pymupdf>=1.26,<2",  # version 2 brings 110 MB of machine learning that we do not use
     "uvicorn>=0.58.0",
 ]
 
