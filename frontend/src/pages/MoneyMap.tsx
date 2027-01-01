@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { ChevronRight, GitBranch, Link2 } from "lucide-react";
-import { Badge, Empty, money, stamp } from "../ui";
+import { Badge, Empty, datePart, money, timePart } from "../ui";
 import type { Detail, Hold } from "./Cases";
 
 export function LinkedCases({
@@ -18,7 +18,7 @@ export function LinkedCases({
         <Empty>No shared traced destination in your visible cases.</Empty>
       ) : (
         <>
-          <p className="px-5 pt-4">
+          <p className="linked-note">
             These cases share a traced destination. Each loss is assessed
             separately.
           </p>
@@ -28,7 +28,7 @@ export function LinkedCases({
               key={c.id + "-" + c.to_bank}
               href={"#cases/" + c.id}
             >
-              <div className="grow">
+              <div className="grow min-w-0">
                 <strong>{c.city_case_id || "#" + c.id}</strong>
                 <p>Shared destination at {c.to_bank}</p>
               </div>
@@ -61,10 +61,11 @@ export function MoneyMap({
       ...holds.map((h) => h.bank_id),
     ]),
   );
-  const width = Math.max(530, 165 * banks.length + 104);
+  const width = Math.max(540, 175 * banks.length + 112);
   const x = (b: string) =>
-    104 + ((banks.indexOf(b) + 0.5) * (width - 104)) / banks.length;
-  const height = 67 + rows.length * 84;
+    112 + ((banks.indexOf(b) + 0.5) * (width - 112)) / banks.length;
+  const pitch = 94;
+  const height = 74 + rows.length * pitch;
   return (
     <section className="panel money-map">
       <div className="row">
@@ -130,8 +131,8 @@ export function MoneyMap({
                   strokeDasharray="4 4"
                 />
                 <rect
-                  x={x(bank) - 51}
-                  width="102"
+                  x={x(bank) - 52}
+                  width="104"
                   y="10"
                   height="35"
                   rx="8"
@@ -145,7 +146,7 @@ export function MoneyMap({
             {rows.map((t, i) => {
               const start = x(from(t)),
                 end = x(to(t)),
-                y = i * 84 + 96;
+                y = i * pitch + 104;
               const sign = Math.sign(end - start);
               const kind =
                 to(t) === "CASH"
@@ -155,54 +156,62 @@ export function MoneyMap({
                     : "other";
               const mid = (start + end) / 2;
               const path = sign
-                ? "M" + start + " " + y + " H" + (end - sign * 6)
+                ? "M" + start + " " + y + " H" + (end - sign * 8)
                 : "M" +
-                  (start - 4) +
+                  (start - 8) +
                   " " +
                   y +
                   "C" +
-                  (start - 68) +
+                  (start - 64) +
                   " " +
-                  (y + 36) +
+                  (y + 34) +
                   " " +
-                  (start + 68) +
+                  (start + 64) +
                   " " +
-                  (y + 36) +
+                  (y + 34) +
                   " " +
-                  (end + 5) +
+                  (end + 10) +
                   " " +
                   y;
+              const portionLabel =
+                t.attributed_amount > 0
+                  ? money(t.attributed_amount) + " traced"
+                  : "Not traced";
               return (
                 <g key={i}>
                   <title>
-                    {from(t)} → {to(t)} · {money(t.amount)} ·{" "}
-                    {money(t.attributed_amount)} traced
+                    {from(t)} → {to(t)} · {money(t.amount)} · {portionLabel}
                   </title>
-                  <text x="52" y={y - 3} fill="#566577">
-                    {stamp(t.city_time).split(",")[0]}
+                  <text x="56" y={y - 3} fill="#566577">
+                    {datePart(t.city_time)}
                   </text>
-                  <text x="52" y={y + 14} fill="#10243a">
-                    {stamp(t.city_time).split(",")[1]}
+                  <text x="56" y={y + 14} fill="#10243a">
+                    {timePart(t.city_time)}
                   </text>
                   <path
                     className={"flow " + kind}
                     d={path}
                     markerEnd={"url(#head-" + kind + ")"}
                   />
-                  <circle cx={start} cy={y} r="5" className={kind} />
                   <circle
-                    cx={end}
+                    cx={sign ? start : start - 8}
+                    cy={y}
+                    r="5"
+                    className={kind}
+                  />
+                  <circle
+                    cx={sign ? end : end + 8}
                     cy={y}
                     r="4"
                     fill="white"
                     stroke="#526070"
                     strokeWidth="2"
                   />
-                  <text className="amount" x={mid} y={y - 22}>
+                  <text className="amount" x={mid} y={y - 26}>
                     {money(t.amount)}
                   </text>
-                  <text className={"portion " + kind} x={mid} y={y - 6}>
-                    {money(t.attributed_amount)} traced
+                  <text className={"portion " + kind} x={mid} y={y - 8}>
+                    {portionLabel}
                   </text>
                 </g>
               );

@@ -46,7 +46,11 @@ export function Access({ banks = false }: { banks?: boolean }) {
           {banks ? "Bank access" : "Bank officers"} ·{" "}
           {state.data.filter((r) => r.status === "pending").length} pending
         </h2>
-        {!state.data.length && <Empty>No officer requests yet.</Empty>}
+        {!state.data.length && (
+          <Empty>
+            {banks ? "No banks configured yet." : "No officer requests yet."}
+          </Empty>
+        )}
         {state.data.map((row) => (
           <div key={row.id || row.bank_id} className="row">
             <div className="grow min-w-0">
@@ -58,8 +62,15 @@ export function Access({ banks = false }: { banks?: boolean }) {
                 </p>
               ) : (
                 <p>
-                  {row.bank_id} · Bank {row.bank_status} · Registered{" "}
-                  {stamp(row.created_at)}
+                  {row.bank_id} ·{" "}
+                  <span
+                    className={
+                      row.bank_status !== "approved" ? "warn" : undefined
+                    }
+                  >
+                    Bank {row.bank_status}
+                  </span>{" "}
+                  · Registered {stamp(row.created_at)}
                 </p>
               )}
             </div>

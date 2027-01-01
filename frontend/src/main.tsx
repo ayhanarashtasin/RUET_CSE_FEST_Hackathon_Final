@@ -44,8 +44,7 @@ function App() {
       try {
         set(await api<User>("auth/me"));
       } catch {
-        sessionStorage.removeItem(session);
-        set(undefined);
+        if (!sessionStorage.getItem(session)) set(undefined);
       } finally {
         wait(false);
       }
@@ -58,19 +57,21 @@ function App() {
     if (!user) check();
     window.addEventListener("hashchange", change);
     window.addEventListener("access-change", revoke);
+    window.addEventListener("access-recheck", check);
     const timer = window.setInterval(() => {
       if (user && restricted(user)) check();
     }, 5000);
     return () => {
       window.removeEventListener("hashchange", change);
       window.removeEventListener("access-change", revoke);
+      window.removeEventListener("access-recheck", check);
       clearInterval(timer);
     };
   }, [user?.id, user?.status, user?.bank_status]);
   if (loading) return <div className="empty">Checking access…</div>;
   if (!user) return <Login onLogin={set} />;
   const admin = user.role === "admin";
-  const [page, id] = route.split("/");
+  const [page, id, origin] = route.split("/");
   const menu = admin
     ? ([
         ["people", "People", Users],
@@ -84,14 +85,17 @@ function App() {
         ["documents", "Documents", BookOpen],
         ["notices", "Notices", Megaphone],
       ] as const);
+  const inspectOrigin =
+    origin === "activity" || origin === "failures" ? origin : "cost";
   const current =
     admin && page === "inspect"
-      ? "cost"
+      ? inspectOrigin
       : menu.find(([key]) => key === page)?.[0] || menu[0][0];
   const detail = id && /^\d+$/.test(id);
   function content() {
     if (admin) {
-      if (page === "inspect" && detail) return <CasePage admin id={id} />;
+      if (page === "inspect" && detail)
+        return <CasePage admin id={id} from={inspectOrigin} />;
       if (page === "cost") return <Cost />;
       if (page === "activity" || page === "failures")
         return <Activity failures={page === "failures"} />;
@@ -109,6 +113,7 @@ function App() {
     if (page === "notices") return <Notices />;
     return page === "cases" && detail ? <CasePage id={id} /> : <Worklist />;
   }
+  const isSuspended = [user.status, user.bank_status].includes("suspended");
   return (
     <>
       <header>
@@ -129,17 +134,25 @@ function App() {
       {restricted(user) ? (
         <main className="wrap">
           <section className="panel waiting">
-            <ShieldCheck size={38} />
-            <h1>
-              {[user.status, user.bank_status].includes("suspended")
-                ? "Access suspended"
-                : "Approval pending"}
-            </h1>
+            {isSuspended ? (
+              <TriangleAlert size={38} className="warn" />
+            ) : (
+              <ShieldCheck size={38} />
+            )}
+            <h1>{isSuspended ? "Access suspended" : "Approval pending"}</h1>
             <p>
-              Your account is {user.status}. Portal access for {user.bank_id} is{" "}
-              {user.bank_status}.
+              Your account is {user.status}.
+              {!admin && user.bank_id
+                ? ` Portal access for ${user.bank_id} is ${user.bank_status}.`
+                : ""}
             </p>
-            <p>Both approvals are required. This page updates automatically.</p>
+            <p>
+              {isSuspended
+                ? "Contact an administrator to restore access."
+                : !admin
+                  ? "Both approvals are required. This page updates automatically."
+                  : "This page updates automatically."}
+            </p>
           </section>
         </main>
       ) : (

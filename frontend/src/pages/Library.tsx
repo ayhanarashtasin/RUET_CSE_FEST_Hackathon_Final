@@ -68,11 +68,12 @@ function isTableSep(line: string): boolean {
   return /^\|?(\s*:?-{2,}:?\s*\|)+\s*:?-{2,}:?\s*\|?$/.test(line.trim());
 }
 
-function renderMarkdown(raw: string): ReactNode {
+function renderMarkdown(raw: string, title = ""): ReactNode {
   const lines = raw.replace(/\r\n?/g, "\n").split("\n");
   const blocks: ReactNode[] = [];
   let i = 0;
   let key = 0;
+  let firstHeading = true;
 
   while (i < lines.length) {
     const line = lines[i];
@@ -92,19 +93,82 @@ function renderMarkdown(raw: string): ReactNode {
     const heading = trimmed.match(/^(#{1,4})\s+(.+)$/);
     if (heading) {
       const level = heading[1].length;
+      const text = heading[2].trim();
+      if (
+        firstHeading &&
+        level === 1 &&
+        title &&
+        text.toLowerCase() === title.trim().toLowerCase()
+      ) {
+        firstHeading = false;
+        i++;
+        continue;
+      }
+      firstHeading = false;
       const cls = level === 1 ? "doc-h1" : level === 2 ? "doc-h2" : "doc-h3";
       blocks.push(
         <div key={key++} role="heading" aria-level={level + 2} className={cls}>
-          {inline(heading[2])}
+          {inline(text)}
         </div>,
       );
       i++;
       continue;
     }
+    firstHeading = false;
+
+    // Consecutive memo metadata lines like **To:** ... / **From:** ...
+    if (/^\*\*([^:*]{1,36}):\*\*\s+(.+)$/.test(trimmed)) {
+      const pairs: [string, string][] = [];
+      let j = i;
+      while (j < lines.length) {
+        const m = lines[j].trim().match(/^\*\*([^:*]{1,36}):\*\*\s+(.+)$/);
+        if (m) {
+          pairs.push([m[1].trim(), m[2].trim()]);
+          j++;
+        } else {
+          break;
+        }
+      }
+      if (pairs.length >= 2) {
+        blocks.push(
+          <dl className="doc-meta-grid" key={key++}>
+            {pairs.map(([k, v], idx) => (
+              <div key={idx}>
+                <dt>{k}</dt>
+                <dd>{inline(v)}</dd>
+              </div>
+            ))}
+          </dl>,
+        );
+        i = j;
+        continue;
+      }
+    }
+
+    // Blockquote (> ...)
+    if (/^>\s+/.test(trimmed)) {
+      const quoteLines: string[] = [];
+      while (i < lines.length && /^>\s?/.test(lines[i].trim())) {
+        quoteLines.push(lines[i].trim().replace(/^>\s?/, ""));
+        i++;
+      }
+      blocks.push(
+        <blockquote className="doc-quote" key={key++}>
+          {quoteLines.map((q, qi) => (
+            <p key={qi}>{inline(q)}</p>
+          ))}
+        </blockquote>,
+      );
+      continue;
+    }
 
     // Standalone bold subheading, e.g. **At the door**
     const boldHeading = trimmed.match(/^\*\*([^*]+)\*\*$/);
-    if (boldHeading && boldHeading[1].length <= 80 && !/[.।]$/.test(boldHeading[1])) {
+    if (
+      boldHeading &&
+      boldHeading[1].length <= 80 &&
+      !/[.।]$/.test(boldHeading[1])
+    ) {
       blocks.push(
         <div key={key++} role="heading" aria-level={4} className="doc-h3">
           {boldHeading[1]}
@@ -115,11 +179,19 @@ function renderMarkdown(raw: string): ReactNode {
     }
 
     // Markdown table
-    if (trimmed.includes("|") && i + 1 < lines.length && isTableSep(lines[i + 1])) {
+    if (
+      trimmed.includes("|") &&
+      i + 1 < lines.length &&
+      isTableSep(lines[i + 1])
+    ) {
       const headers = splitTableRow(trimmed);
       i += 2;
       const rows: string[][] = [];
-      while (i < lines.length && lines[i].trim().includes("|") && lines[i].trim() !== "") {
+      while (
+        i < lines.length &&
+        lines[i].trim().includes("|") &&
+        lines[i].trim() !== ""
+      ) {
         rows.push(splitTableRow(lines[i]));
         i++;
       }
@@ -148,28 +220,80 @@ function renderMarkdown(raw: string): ReactNode {
       continue;
     }
 
-    // Bullet list
+    // Bullet list (supporting blank-line-separated bullets and nested indented numbered sub-items)
     if (/^[-*•]\s+/.test(trimmed)) {
-      const items: string[] = [];
+      const items: { text: string; sub: string[] }[] = [];
       while (i < lines.length) {
-        const t = lines[i].trim();
+        const rawLine = lines[i];
+        const t = rawLine.trim();
         const m = t.match(/^[-*•]\s+(.+)$/);
         if (m) {
-          items.push(m[1]);
+          items.push({ text: m[1], sub: [] });
           i++;
-        } else if (t && /^\s{2,}/.test(lines[i]) && items.length) {
-          items[items.length - 1] += " " + t;
+          continue;
+        }
+        if (/^\s{2,}\d+\.\s+/.test(rawLine) && items.length) {
+          items[items.length - 1].sub.push(t.replace(/^\d+\.\s+/, ""));
           i++;
-        } else {
+          continue;
+        }
+        if (t && /^\s{2,}/.test(rawLine) && items.length) {
+          const cur = items[items.length - 1];
+          if (cur.sub.length) cur.sub[cur.sub.length - 1] += " " + t;
+          else cur.text += " " + t;
+          i++;
+          continue;
+        }
+        if (!t) {
+          let peek = i + 1;
+          while (peek < lines.length && !lines[peek].trim()) peek++;
+          if (peek < lines.length && /^[-*•]\s+/.test(lines[peek].trim())) {
+            i = peek;
+            continue;
+          }
           break;
         }
+        break;
       }
       blocks.push(
         <ul className="doc-ul" key={key++}>
           {items.map((item, idx) => (
-            <li key={idx}>{inline(item)}</li>
+            <li key={idx}>
+              {inline(item.text)}
+              {item.sub.length > 0 && (
+                <ol className="doc-ol doc-sub-ol">
+                  {item.sub.map((s, si) => (
+                    <li key={si}>{inline(s)}</li>
+                  ))}
+                </ol>
+              )}
+            </li>
           ))}
         </ul>,
+      );
+      continue;
+    }
+
+    // Bangla numbered item (১. ...)
+    const bnNum = trimmed.match(/^([০-৯]+)\.\s+(.+)$/);
+    if (bnNum) {
+      let body = bnNum[2];
+      i++;
+      while (
+        i < lines.length &&
+        lines[i].trim() &&
+        !/^(#{1,4}\s|[-*•]\s|[০-৯]+\.\s|\d+\.\s|(?:\d+|[০-৯]+)(?:\.(?:\d+|[০-৯]+)){1,2}\s|---|\||>)/.test(
+          lines[i].trim(),
+        )
+      ) {
+        body += " " + lines[i].trim();
+        i++;
+      }
+      blocks.push(
+        <div className="doc-clause" key={key++}>
+          <span className="doc-clause-num">{bnNum[1]}.</span>
+          <p>{inline(body)}</p>
+        </div>,
       );
       continue;
     }
@@ -186,7 +310,6 @@ function renderMarkdown(raw: string): ReactNode {
           continue;
         }
         if (!t) {
-          // Check if next non-empty line is an indented continuation or the next numbered item
           let peek = i + 1;
           while (peek < lines.length && !lines[peek].trim()) peek++;
           if (
@@ -207,8 +330,9 @@ function renderMarkdown(raw: string): ReactNode {
           break;
         }
         if (/^\s{2,}/.test(lines[i]) && items.length) {
-          items[items.length - 1].paras[items[items.length - 1].paras.length - 1] +=
-            " " + t;
+          items[items.length - 1].paras[
+            items[items.length - 1].paras.length - 1
+          ] += " " + t;
           i++;
           continue;
         }
@@ -230,15 +354,17 @@ function renderMarkdown(raw: string): ReactNode {
       continue;
     }
 
-    // Numbered sub-clause (e.g. "1.1 Every freeze..." or Bangla "১.১ মালিকের...")
-    const clause = trimmed.match(/^((?:\d+|[০-৯]+)\.(?:\d+|[০-৯]+))\s+(.+)$/);
+    // Numbered sub-clause (1.1, 6.4.1, ১.১)
+    const clause = trimmed.match(
+      /^((?:\d+|[০-৯]+)(?:\.(?:\d+|[০-৯]+)){1,2})\s+(.+)$/,
+    );
     if (clause) {
       let body = clause[2];
       i++;
       while (
         i < lines.length &&
         lines[i].trim() &&
-        !/^(#{1,4}\s|[-*•]\s|\d+\.\s|(?:\d+|[০-৯]+)\.(?:\d+|[০-৯]+)\s|---|\|)/.test(
+        !/^(#{1,4}\s|[-*•]\s|\d+\.\s|[০-৯]+\.\s|(?:\d+|[০-৯]+)(?:\.(?:\d+|[০-৯]+)){1,2}\s|---|\||>)/.test(
           lines[i].trim(),
         )
       ) {
@@ -260,10 +386,14 @@ function renderMarkdown(raw: string): ReactNode {
     while (
       i < lines.length &&
       lines[i].trim() &&
-      !/^(#{1,4}\s|[-*•]\s|\d+\.\s|(?:\d+|[০-৯]+)\.(?:\d+|[০-৯]+)\s|---|\*\*[^*]+\*\*$)/.test(
+      !/^(#{1,4}\s|[-*•]\s|\d+\.\s|[০-৯]+\.\s|(?:\d+|[০-৯]+)(?:\.(?:\d+|[০-৯]+)){1,2}\s|---|>|\*\*[^*]+\*\*$|\*\*[^:*]{1,36}:\*\*\s)/.test(
         lines[i].trim(),
       ) &&
-      !(lines[i].includes("|") && i + 1 < lines.length && isTableSep(lines[i + 1]))
+      !(
+        lines[i].includes("|") &&
+        i + 1 < lines.length &&
+        isTableSep(lines[i + 1])
+      )
     ) {
       para.push(lines[i].trim());
       i++;
@@ -274,14 +404,26 @@ function renderMarkdown(raw: string): ReactNode {
   return <div className="doc-prose">{blocks}</div>;
 }
 
+const PDF_CLAUSE_RE = /^(\d+\.\d+(?:\.\d+)?|[A-Z]\d+\.?)$/;
+const PDF_CLAUSE_INLINE_RE = /^(\d+\.\d+(?:\.\d+)?|[A-Z]\d+\.?)\s+(.+)$/;
+const PDF_VALUE_CELL_RE =
+  /^(?:\d[\d,.\s]*(?:Tk|%|days?|hours?|months?|years?)\b|Free$|None$|No limit$|No upper limit$|-$|up to \d)/i;
+
+function isPdfHeading(line: string): boolean {
+  if (!/^(?:\d+|[A-Z])\.\s+\S/.test(line) || line.length > 75) return false;
+  const rest = line.replace(/^(?:\d+|[A-Z])\.\s+/, "");
+  return !/\.\s|\.$/.test(rest);
+}
+
 function isPdfSpecialLine(line: string): boolean {
   return (
     /^Page\s+\d+\s+of\s+\d+$/i.test(line) ||
+    isPdfHeading(line) ||
     /^\d+\.\s+\S/.test(line) ||
-    /^\d+\.\d+$/.test(line) ||
-    /^\d+\.\d+\s+\S/.test(line) ||
+    PDF_CLAUSE_RE.test(line) ||
+    PDF_CLAUSE_INLINE_RE.test(line) ||
     /^[•\-*]\s+/.test(line) ||
-    PDF_META_KEYS.has(line)
+    PDF_VALUE_CELL_RE.test(line)
   );
 }
 
@@ -292,17 +434,27 @@ function shouldJoinPdfLine(prev: string, next: string): boolean {
 }
 
 function renderPdf(doc: Document): ReactNode {
-  const rawLines = doc.raw_text.replace(/\r\n?/g, "\n").split("\n").map((l) => l.trim());
+  const rawLines = doc.raw_text
+    .replace(/\r\n?/g, "\n")
+    .split("\n")
+    .map((l) => l.trim());
 
-  // Strip running page header/footer noise and extract top letterhead metadata pairs.
   const meta: [string, string][] = [];
   const bodyLines: string[] = [];
   const seenMeta = new Set<string>();
+  const normTitle = (doc.title || "").trim().toLowerCase();
   const skipHeader = new Set(
-    [doc.doc_id, doc.title, "Manual", "Circular", "Schedule", "Byte City Bank", "Old Harbour Bank"].filter(
-      Boolean,
-    ),
+    [
+      doc.doc_id,
+      doc.title,
+      "Manual",
+      "Circular",
+      "Schedule",
+      "Byte City Bank",
+      "Old Harbour Bank",
+    ].filter(Boolean),
   );
+  const runningBanner = `${doc.doc_id} ${doc.title}`.trim();
 
   let inHeader = true;
   for (let i = 0; i < rawLines.length; i++) {
@@ -314,36 +466,47 @@ function renderPdf(doc: Document): ReactNode {
       continue;
     }
 
-    // Drop "Page X of Y" and its paired running "In force from ..." header line.
+    // Always strip running page numbers and page headers across the entire PDF
     if (/^Page\s+\d+\s+of\s+\d+$/i.test(line)) {
       if (i + 1 < rawLines.length && /^In force from\s+/i.test(rawLines[i + 1])) i++;
       continue;
     }
-    if (inHeader && /^In force from\s+/i.test(line)) continue;
-    if (inHeader && /^Established\s+\d{4}$/i.test(line)) continue;
-    if (inHeader && skipHeader.has(line)) continue;
-
-    // Pair key/value metadata lines (Reference / Issued / In force from / Replaces / Kept by / To be read with)
-    if (PDF_META_KEYS.has(line) && i + 1 < rawLines.length && rawLines[i + 1] && !PDF_META_KEYS.has(rawLines[i + 1])) {
-      const val = rawLines[i + 1];
-      const sig = `${line}:${val}`;
-      if (!seenMeta.has(sig)) {
-        meta.push([line, val]);
-        seenMeta.add(sig);
-      }
-      i++;
+    if (
+      line === runningBanner ||
+      line === "Old Harbour Bank" ||
+      line === "Byte City Bank" ||
+      /^In force from\s+\d/i.test(line)
+    ) {
       continue;
     }
 
-    // Drop repeated running page banner like "OH-M03 Limits on Payments and Cash"
-    if (
-      !inHeader &&
-      (line === `${doc.doc_id} ${doc.title}` ||
-        line === "Old Harbour Bank" ||
-        line === "Byte City Bank" ||
-        /^In force from\s+\d/i.test(line))
-    ) {
-      continue;
+    if (inHeader) {
+      if (/^Established\s+\d{4}$/i.test(line) || skipHeader.has(line)) continue;
+      // Skip 2-line wrapped cover title matching doc.title
+      if (
+        normTitle &&
+        i + 1 < rawLines.length &&
+        `${line} ${rawLines[i + 1]}`.toLowerCase() === normTitle
+      ) {
+        i++;
+        continue;
+      }
+      // Extract cover letterhead metadata ONLY while inHeader
+      if (
+        PDF_META_KEYS.has(line) &&
+        i + 1 < rawLines.length &&
+        rawLines[i + 1] &&
+        !PDF_META_KEYS.has(rawLines[i + 1])
+      ) {
+        const val = rawLines[i + 1];
+        const sig = `${line}:${val}`;
+        if (!seenMeta.has(sig)) {
+          meta.push([line, val]);
+          seenMeta.add(sig);
+        }
+        i++;
+        continue;
+      }
     }
 
     inHeader = false;
@@ -361,21 +524,23 @@ function renderPdf(doc: Document): ReactNode {
       continue;
     }
 
-    // Skip raw Table of Contents block ("Contents" followed by alternating "1. Section" + page number)
+    // Skip flattened Table of Contents block (numbered, lettered, or Part entries paired with page digits)
     if (line === "Contents") {
       i++;
-      while (i < bodyLines.length) {
-        if (/^\d+\.\s+/.test(bodyLines[i]) && i + 1 < bodyLines.length && /^\d+$/.test(bodyLines[i + 1])) {
-          i += 2;
-        } else {
-          break;
-        }
+      while (
+        i + 1 < bodyLines.length &&
+        bodyLines[i] &&
+        bodyLines[i].length <= 90 &&
+        !/\.$/.test(bodyLines[i]) &&
+        /^\d+$/.test(bodyLines[i + 1])
+      ) {
+        i += 2;
       }
       continue;
     }
 
-    // Numbered section heading: "1. Freezing an account"
-    if (/^\d+\.\s+\S/.test(line) && line.length <= 90) {
+    // Section heading: "1. Freezing an account" or "A. Accounts"
+    if (isPdfHeading(line)) {
       blocks.push(
         <div key={key++} role="heading" aria-level={4} className="doc-h2">
           {line}
@@ -385,9 +550,34 @@ function renderPdf(doc: Document): ReactNode {
       continue;
     }
 
-    // Standalone or inline numbered clause: "1.1" followed by text
-    const soloClause = line.match(/^(\d+\.\d+)$/);
-    const inlineClause = line.match(/^(\d+\.\d+)\s+(.+)$/);
+    // Numbered procedural steps (e.g. "1. The customer comes in person with the NID.")
+    if (/^\d+\.\s+\S/.test(line)) {
+      const items: { num: number; text: string }[] = [];
+      while (i < bodyLines.length && /^\d+\.\s+\S/.test(bodyLines[i]) && !isPdfHeading(bodyLines[i])) {
+        const m = bodyLines[i].match(/^(\d+)\.\s+(.+)$/)!;
+        let text = m[2];
+        i++;
+        while (i < bodyLines.length && shouldJoinPdfLine(text, bodyLines[i])) {
+          text += " " + bodyLines[i];
+          i++;
+        }
+        items.push({ num: Number(m[1]), text });
+      }
+      blocks.push(
+        <ol className="doc-ol" key={key++}>
+          {items.map((item, idx) => (
+            <li key={idx} value={item.num}>
+              {item.text}
+            </li>
+          ))}
+        </ol>,
+      );
+      continue;
+    }
+
+    // Standalone or inline numbered/lettered clause: "1.1", "3.1.1", "A1."
+    const soloClause = line.match(PDF_CLAUSE_RE);
+    const inlineClause = line.match(PDF_CLAUSE_INLINE_RE);
     if (soloClause || inlineClause) {
       const num = (soloClause || inlineClause)![1];
       let text = inlineClause ? inlineClause[2] : "";
@@ -434,6 +624,98 @@ function renderPdf(doc: Document): ReactNode {
         </ul>,
       );
       continue;
+    }
+
+    // Compact 2-column key/value table inside PDFs (e.g. "Account" / "Charge for a year" / "Personal" / "250 Tk"...)
+    if (
+      i + 3 < bodyLines.length &&
+      !isPdfSpecialLine(bodyLines[i]) &&
+      !isPdfSpecialLine(bodyLines[i + 1]) &&
+      !isPdfSpecialLine(bodyLines[i + 2]) &&
+      bodyLines[i].length <= 45 &&
+      bodyLines[i + 1].length <= 45 &&
+      PDF_VALUE_CELL_RE.test(bodyLines[i + 3])
+    ) {
+      const h1 = bodyLines[i];
+      const h2 = bodyLines[i + 1];
+      const rows: [string, string][] = [];
+      let j = i + 2;
+      while (
+        j + 1 < bodyLines.length &&
+        bodyLines[j] &&
+        !isPdfHeading(bodyLines[j]) &&
+        !PDF_CLAUSE_RE.test(bodyLines[j]) &&
+        PDF_VALUE_CELL_RE.test(bodyLines[j + 1])
+      ) {
+        rows.push([bodyLines[j], bodyLines[j + 1]]);
+        j += 2;
+      }
+      if (rows.length >= 2) {
+        blocks.push(
+          <div className="doc-table-wrap" key={key++}>
+            <table className="doc-table">
+              <thead>
+                <tr>
+                  <th>{h1}</th>
+                  <th>{h2}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map(([c1, c2], ri) => (
+                  <tr key={ri}>
+                    <td>{c1}</td>
+                    <td>{c2}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>,
+        );
+        i = j;
+        continue;
+      }
+    }
+
+    // 3-column ordinary activity table in BC-M04 ("Account type" / "Usual total..." / "Usual largest...")
+    if (
+      line === "Account type" &&
+      i + 5 < bodyLines.length &&
+      /^Usual /i.test(bodyLines[i + 1]) &&
+      /^Usual /i.test(bodyLines[i + 2])
+    ) {
+      const headers = [bodyLines[i], bodyLines[i + 1], bodyLines[i + 2]];
+      const rows: [string, string, string][] = [];
+      let j = i + 3;
+      while (j + 2 < bodyLines.length && PDF_VALUE_CELL_RE.test(bodyLines[j + 2])) {
+        rows.push([bodyLines[j], bodyLines[j + 1], bodyLines[j + 2]]);
+        j += 3;
+      }
+      if (rows.length >= 2) {
+        blocks.push(
+          <div className="doc-table-wrap" key={key++}>
+            <table className="doc-table">
+              <thead>
+                <tr>
+                  {headers.map((h, ci) => (
+                    <th key={ci}>{h}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((r, ri) => (
+                  <tr key={ri}>
+                    {r.map((cell, ci) => (
+                      <td key={ci}>{cell}</td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>,
+        );
+        i = j;
+        continue;
+      }
     }
 
     // Paragraph (rejoining soft PDF line wraps without collapsing short table cells)
@@ -485,7 +767,7 @@ function DocBody({ doc }: { doc: Document }) {
   const fmt = (doc.source_format || "").toUpperCase();
   return fmt === "PDF" || fmt === "SCAN"
     ? renderPdf(doc)
-    : renderMarkdown(doc.raw_text);
+    : renderMarkdown(doc.raw_text, doc.title);
 }
 
 function languageLabel(lang: string): string {
@@ -537,7 +819,7 @@ export function Documents({ initial = "" }: { initial?: string }) {
           <div className="doc-tools-right">
             <span className="doc-count">
               {docs.length === state.data.length
-                ? `${docs.length} documents`
+                ? `${docs.length} ${docs.length === 1 ? "document" : "documents"}`
                 : `${docs.length} of ${state.data.length}`}
             </span>
             <div className="field">
@@ -560,7 +842,14 @@ export function Documents({ initial = "" }: { initial?: string }) {
           </Empty>
         )}
         {docs.map((d) => (
-          <details key={d.id} className="doc-item">
+          <details
+            key={d.id}
+            className="doc-item"
+            open={
+              initial.trim() !== "" &&
+              d.doc_id.toLowerCase() === initial.trim().toLowerCase()
+            }
+          >
             <summary className="row doc-summary">
               <FileText size={20} className="doc-icon" />
               <div className="grow min-w-0">
@@ -572,7 +861,8 @@ export function Documents({ initial = "" }: { initial?: string }) {
                   {d.bank_id} ·{" "}
                   {d.baseline
                     ? "Baseline"
-                    : (d.city_run_id || "Update") + " · Epoch " + d.epoch}
+                    : (d.city_run_id || "Update") +
+                      (d.epoch != null ? " · Epoch " + d.epoch : "")}
                   {d.effective_from && " · Effective " + d.effective_from}
                 </p>
               </div>
@@ -665,12 +955,16 @@ export function Notices() {
       </Heading>
       {error && <p role="alert">{error}</p>}
       {success && (
-        <p role="status" className="mb-4">
+        <p role="status" className="status-ok mb-4">
           {success}
         </p>
       )}
       {editing !== undefined && (
-        <form className="panel p-6" onSubmit={save}>
+        <form
+          key={editing ? editing.id : "new"}
+          className="panel p-6"
+          onSubmit={save}
+        >
           <h3 className="text-xl font-semibold">
             {editing ? "Replace notice" : "New notice"}
           </h3>

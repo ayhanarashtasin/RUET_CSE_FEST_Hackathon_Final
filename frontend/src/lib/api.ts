@@ -25,19 +25,21 @@ export async function api<T>(
     body: JSON.stringify(body),
   });
   if (!response.ok) {
-    if (
-      (response.status === 401 || response.status === 403) &&
-      token &&
-      token === sessionStorage.getItem(session)
-    ) {
-      window.dispatchEvent(new Event("access-change"));
+    if (token && token === sessionStorage.getItem(session)) {
+      if (response.status === 401) {
+        window.dispatchEvent(new Event("access-change"));
+      } else if (response.status === 403 && !path.startsWith("auth/")) {
+        window.dispatchEvent(new Event("access-recheck"));
+      }
     }
     const error = await response.json().catch(() => null);
-    throw new Error(
+    const detail =
       typeof error?.detail === "string"
         ? error.detail
-        : "Unable to load records. Try again.",
-    );
+        : Array.isArray(error?.detail) && typeof error.detail[0]?.msg === "string"
+          ? error.detail[0].msg
+          : "Request failed. Check your input and try again.";
+    throw new Error(detail);
   }
   return response.json();
 }
@@ -61,7 +63,7 @@ export function useRecords<T>(path: string, interval = 15000) {
       } catch (e) {
         if (live) {
           fail((e as Error).message);
-          set(undefined);
+          set((prev) => (prev?.path === path ? prev : undefined));
         }
       }
       if (live && interval) timer = window.setTimeout(load, interval);

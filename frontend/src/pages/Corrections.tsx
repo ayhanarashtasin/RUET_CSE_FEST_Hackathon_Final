@@ -1,7 +1,19 @@
 import { useState, type FormEvent } from "react";
 import { Flag, ClipboardCheck } from "lucide-react";
 import { api } from "../lib/api";
+import { humanize } from "../ui";
 import type { Detail } from "./Cases";
+
+function formatTag(tag: string): string {
+  const s = tag.replaceAll("_", " ").trim();
+  return s ? s.charAt(0).toUpperCase() + s.slice(1) : "";
+}
+
+function formatDecision(raw: string): string {
+  const parts = raw.split(" / ");
+  if (parts.length === 2) return humanize(parts[1]);
+  return humanize(raw);
+}
 
 export function Corrections({
   data,
@@ -59,14 +71,21 @@ export function Corrections({
           case or authorize a bank action.
         </p>
         {data.submitted?.map((item) => (
-          <p key={item.id}>
-            #{item.id} · {item.wrong_decision} ·{" "}
-            {item.pattern_tags.join(" / ").replaceAll("_", " ")}
-            <br />
-            {item.correction_note}
-          </p>
+          <div key={item.id} className="correction-card">
+            <div className="correction-head">
+              <strong>
+                #{item.id} · {formatDecision(item.wrong_decision)}
+              </strong>
+              <span>{item.pattern_tags.map(formatTag).join(" · ")}</span>
+            </div>
+            <p className="whitespace-pre-wrap">{item.correction_note}</p>
+          </div>
         ))}
-        {saved && <p role="status">Correction #{saved} recorded.</p>}
+        {saved && (
+          <p role="status" className="status-ok">
+            Correction #{saved} recorded.
+          </p>
+        )}
         {step === undefined ? (
           options.length > 0 && (
             <button
@@ -90,7 +109,7 @@ export function Corrections({
               >
                 {options.map((s) => (
                   <option key={s.id} value={s.id}>
-                    {s.seq} · {s.title || s.step_type}
+                    {s.seq} · {s.title || humanize(s.step_type)}
                   </option>
                 ))}
               </select>
@@ -103,7 +122,7 @@ export function Corrections({
                 </option>
                 {data.patterns.map((tag) => (
                   <option value={tag} key={tag}>
-                    {tag.replaceAll("_", " ")}
+                    {formatTag(tag)}
                   </option>
                 ))}
               </select>
@@ -116,7 +135,7 @@ export function Corrections({
                 </option>
                 {data.checks?.map((tag) => (
                   <option key={tag} value={tag}>
-                    {tag.replaceAll("_", " ")}
+                    {formatTag(tag)}
                   </option>
                 ))}
               </select>

@@ -12,7 +12,7 @@ import {
 import { MoneyMap, LinkedCases } from "./MoneyMap";
 import { Corrections, Applied } from "./Corrections";
 import { useRecords } from "../lib/api";
-import { Badge, Heading, Loading, Empty, money, stamp, usd } from "../ui";
+import { Badge, Heading, Loading, Empty, humanize, money, stamp, usd } from "../ui";
 
 type Run = {
   city_run_id: string;
@@ -185,35 +185,41 @@ function Holds({ holds, cases }: { holds: Hold[]; cases?: Map<number, Case> }) {
       {!holds.length ? (
         <Empty>No freezes recorded.</Empty>
       ) : (
-        holds.map((h, i) => (
-          <div className="row" key={i}>
-            <div>
-              <strong>
-                {h.bank_id} · {money(h.amount)}
-              </strong>{" "}
-              <Badge value={h.status} />
-              <p>
-                {[h.freeze_id, h.account_id, h.kind, h.basis_doc_id]
-                  .filter(Boolean)
-                  .join(" · ")}
-              </p>
-              {cases && h.case_id != null && (
-                <a className="back mt-2" href={"#cases/" + h.case_id}>
-                  {cases.get(h.case_id)?.city_case_id || "#" + h.case_id}{" "}
-                  <ChevronRight size={15} />
-                </a>
+        holds.map((h, i) => {
+          const meta = [
+            h.freeze_id,
+            h.account_id,
+            h.kind && humanize(h.kind),
+            h.basis_doc_id,
+          ]
+            .filter(Boolean)
+            .join(" · ");
+          return (
+            <div className="row" key={i}>
+              <div className="grow min-w-0">
+                <strong>
+                  {h.bank_id} · {money(h.amount)}
+                </strong>{" "}
+                <Badge value={h.status} />
+                {meta && <p>{meta}</p>}
+                {cases && h.case_id != null && (
+                  <a className="back mt-2" href={"#cases/" + h.case_id}>
+                    {cases.get(h.case_id)?.city_case_id || "#" + h.case_id}{" "}
+                    <ChevronRight size={15} />
+                  </a>
+                )}
+                {h.case_id == null && <small>{run(h)} · Earlier shift</small>}
+              </div>
+              {h.expires_city_at && (
+                <span className={urgent(h) ? "warn" : ""}>
+                  {["RELEASED", "LAPSED"].includes(h.status)
+                    ? stamp(h.expires_city_at)
+                    : deadline(h, h.expires_city_at)}
+                </span>
               )}
-              {h.case_id == null && <small>{run(h)} · Earlier shift</small>}
             </div>
-            {h.expires_city_at && (
-              <span className={urgent(h) ? "warn" : ""}>
-                {["RELEASED", "LAPSED"].includes(h.status)
-                  ? stamp(h.expires_city_at)
-                  : deadline(h, h.expires_city_at)}
-              </span>
-            )}
-          </div>
-        ))
+          );
+        })
       )}
     </section>
   );
@@ -246,7 +252,14 @@ export function Worklist() {
           : filter === "Unsure"
             ? c.has_uncertainty
             : c.status === filter.toLowerCase())) &&
-      [c.city_case_id, c.city_run_id, c.primary_bank_id, c.outcome]
+      [
+        c.city_case_id,
+        "#" + c.id,
+        c.city_run_id,
+        c.primary_bank_id,
+        c.outcome,
+        humanize(c.outcome),
+      ]
         .join(" ")
         .toLowerCase()
         .includes(query.toLowerCase().trim()),
@@ -362,10 +375,10 @@ export function Worklist() {
               </div>
               <div>
                 <Flags c={c} holds={local} />
-                {c.outcome && <p>{c.outcome}</p>}
+                {c.outcome && <p>{humanize(c.outcome)}</p>}
               </div>
               <div>
-                {c.last_step || "Awaiting first step"}
+                {c.last_step ? humanize(c.last_step) : "Awaiting first step"}
                 <p>{stamp(c.last_time)}</p>
               </div>
               <div>
@@ -384,10 +397,13 @@ export function Worklist() {
                   <span className="warn">
                     {deadline(next, next.expires_city_at)}
                   </span>
-                ) : local.some((h) => h.status === "UNDER_REVIEW") ? (
+                ) : local.some(
+                    (h) =>
+                      h.run_status !== "ended" && h.status === "UNDER_REVIEW",
+                  ) ? (
                   "Under review"
                 ) : (
-                  "—"
+                  <span className="no-deadline">—</span>
                 )}
               </div>
               <ChevronRight size={17} />
@@ -410,12 +426,21 @@ function refs(items: unknown[] | null) {
     .map((x) => (typeof x === "string" ? x : JSON.stringify(x)))
     .join(", ");
 }
+const ORIGIN_LABEL: Record<string, string> = {
+  cost: "Model cost",
+  activity: "Activity",
+  failures: "Failures",
+};
+const ACTIVE_ACTION = new Set(["queued", "sent", "pending", "unknown"]);
+
 export function CasePage({
   id,
   admin = false,
+  from = "cost",
 }: {
   id: string;
   admin?: boolean;
+  from?: string;
 }) {
   const state = useRecords<Detail>(
     (admin ? "admin" : "portal") + "/cases/" + id,
@@ -423,10 +448,11 @@ export function CasePage({
   );
   const { data } = state;
   const elapsedMs = useElapsed(state.receivedAt);
+  const origin = ORIGIN_LABEL[from] ? from : "cost";
   const back = (
-    <a href={admin ? "#cost" : "#cases"} className="back">
+    <a href={admin ? "#" + origin : "#cases"} className="back">
       <ArrowLeft size={16} />
-      {admin ? "Model cost" : "Case worklist"}
+      {admin ? ORIGIN_LABEL[origin] : "Case worklist"}
     </a>
   );
   if (!data)
@@ -439,24 +465,56 @@ export function CasePage({
   const {
     case: snapshot,
     holds: initialHolds,
-    steps,
+    steps: rawSteps,
     transfers,
     actions,
     messages,
     evidence,
   } = data;
+  // Admin query returns both the acting bank row and the cross-bank ':others' copy; drop redundant null-bank mirrors.
+  const bankStepKeys = admin
+    ? new Set(
+        rawSteps
+          .filter((s) => s.bank_id)
+          .map((s) => `${s.city_time}|${s.step_type}`),
+      )
+    : null;
+  const steps = bankStepKeys
+    ? rawSteps.filter(
+        (s) =>
+          s.bank_id ||
+          s.result_status ||
+          !bankStepKeys.has(`${s.city_time}|${s.step_type}`),
+      )
+    : rawSteps;
   const c = advance(snapshot, elapsedMs);
   const holds = initialHolds.map((h) => advance(h, elapsedMs));
+  const subtitle = [
+    run(c),
+    c.primary_bank_id,
+    c.city_now
+      ? "City time " + stamp(c.city_now)
+      : c.ends_at
+        ? "Run ended " + stamp(c.ends_at)
+        : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const outcomeText = c.outcome
+    ? humanize(c.outcome)
+    : c.status === "closed"
+      ? "Unresolved"
+      : "Awaiting outcome";
   return (
     <>
       {back}
       <Heading title={c.city_case_id || "Case #" + id} refresh={state.refresh}>
-        {run(c)} · {c.primary_bank_id} · City time {stamp(c.city_now)}
+        {subtitle}
       </Heading>
-      <div className="panel row">
+      <div className="panel summary-grid">
         <div>
           <Flags c={c} holds={holds} />
-          <strong>{c.outcome || "Awaiting outcome"}</strong>
+          <strong>{outcomeText}</strong>
         </div>
         <div>
           Disputed<strong>{money(c.disputed_amount)}</strong>
@@ -480,40 +538,69 @@ export function CasePage({
             <h2>Case timeline</h2>
             {!steps.length && <Empty>No visible steps yet.</Empty>}
             <ol>
-              {steps.map((s, i) => (
-                <li
-                  className={"step" + (s.uncertainty ? " uncertain" : "")}
-                  key={i}
-                >
-                  <small>
-                    <Clock3 size={14} />
-                    {stamp(s.city_time)} · {s.bank_id || "Case"} · {s.step_type}
-                  </small>
-                  <strong>{s.title || s.step_type}</strong>{" "}
-                  {s.result_status && <Badge value={s.result_status} />}{" "}
-                  {s.amount != null && money(s.amount)}
-                  {s.reason && <p>{s.reason}</p>}
-                  {s.uncertainty && (
-                    <p className="warn">Unsure · {s.uncertainty}</p>
-                  )}
-                  {!!s.doc_refs?.length && (
-                    <p>
-                      <a
-                        href={
-                          "#documents/" +
-                          encodeURIComponent(String(s.doc_refs[0]))
-                        }
-                      >
-                        Documents
-                      </a>{" "}
-                      · {refs(s.doc_refs)}
-                    </p>
-                  )}
-                  {!!s.evidence_refs?.length && (
-                    <p>Evidence · {refs(s.evidence_refs)}</p>
-                  )}
-                </li>
-              ))}
+              {steps.map((s, i) => {
+                const heading = s.title || humanize(s.step_type);
+                const showAmount =
+                  s.amount != null &&
+                  !heading.includes(s.amount.toLocaleString("en-US"));
+                const docItems = (s.doc_refs || [])
+                  .map((x) => (typeof x === "string" ? x : String(x)))
+                  .filter(Boolean);
+                return (
+                  <li
+                    className={"step" + (s.uncertainty ? " uncertain" : "")}
+                    key={i}
+                  >
+                    <small>
+                      <Clock3 size={14} />
+                      {[
+                        stamp(s.city_time),
+                        s.bank_id || "Case",
+                        s.title ? humanize(s.step_type) : "",
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </small>
+                    <div className="step-head">
+                      <strong>{heading}</strong>
+                      {s.result_status && <Badge value={s.result_status} />}
+                      {showAmount && (
+                        <span className="step-amt">{money(s.amount)}</span>
+                      )}
+                    </div>
+                    {s.reason && <p>{s.reason}</p>}
+                    {s.uncertainty && (
+                      <p className="warn">Unsure · {s.uncertainty}</p>
+                    )}
+                    {!!docItems.length && (
+                      <p className="step-refs">
+                        Documents ·{" "}
+                        {docItems.map((docId, di) => (
+                          <span key={docId + di}>
+                            {di > 0 && " · "}
+                            {admin ? (
+                              docId
+                            ) : (
+                              <a
+                                href={
+                                  "#documents/" + encodeURIComponent(docId)
+                                }
+                              >
+                                {docId}
+                              </a>
+                            )}
+                          </span>
+                        ))}
+                      </p>
+                    )}
+                    {!!s.evidence_refs?.length && (
+                      <p className="step-refs">
+                        Evidence · {refs(s.evidence_refs)}
+                      </p>
+                    )}
+                  </li>
+                );
+              })}
               <Applied items={data.applied} />
             </ol>
           </section>
@@ -523,14 +610,22 @@ export function CasePage({
               {messages.map((m) => (
                 <article key={m.message_id}>
                   <small>
-                    {m.message_id} · {stamp(m.city_time)}
+                    {[m.message_id, m.city_time && stamp(m.city_time)]
+                      .filter(Boolean)
+                      .join(" · ")}
                   </small>
                   <p className="whitespace-pre-wrap">{m.raw_text}</p>
-                  {m.attachments.map((a, i) => (
-                    <div key={i}>
-                      {a.id} · {a.name} · {a.content_type}
+                  {!!m.attachments.length && (
+                    <div className="attach-list">
+                      {m.attachments.map((a, i) => (
+                        <span className="attach-pill" key={i}>
+                          {[a.id, a.name, a.content_type]
+                            .filter(Boolean)
+                            .join(" · ")}
+                        </span>
+                      ))}
                     </div>
-                  ))}
+                  )}
                 </article>
               ))}
             </section>
@@ -541,12 +636,16 @@ export function CasePage({
               {evidence.map((e) => (
                 <article key={e.evidence_id}>
                   <strong>
-                    {e.evidence_id} · {e.kind}
+                    {[e.evidence_id, e.kind && humanize(e.kind)]
+                      .filter(Boolean)
+                      .join(" · ")}
                   </strong>
                   <small>
-                    {e.message_id} {e.file_name}
+                    {[e.message_id, e.file_name].filter(Boolean).join(" · ")}
                   </small>
-                  <p>{e.text}</p>
+                  <p className="whitespace-pre-wrap">
+                    {e.text || "Text has not been extracted yet."}
+                  </p>
                 </article>
               ))}
             </section>
@@ -559,20 +658,35 @@ export function CasePage({
           <section className="panel">
             <h2>Actions</h2>
             {!actions.length && <Empty>No actions requested yet.</Empty>}
-            {actions.map((a, i) => (
-              <article key={i}>
-                <strong>
-                  {a.bank_id} {a.action_type} {money(a.amount)}
-                </strong>{" "}
-                <Badge value={a.status} />
-                <p>
-                  {[a.city_action_id, a.account_id, stamp(a.started_city_at)]
-                    .filter(Boolean)
-                    .join(" · ")}
-                </p>
-                {a.ready_city_at && <p>Result due {stamp(a.ready_city_at)}</p>}
-              </article>
-            ))}
+            {actions.map((a, i) => {
+              const title = [
+                a.bank_id,
+                a.action_type ? humanize(a.action_type) : "Bank action",
+                a.amount != null ? money(a.amount) : "",
+              ]
+                .filter(Boolean)
+                .join(" · ");
+              const meta = [
+                a.city_action_id,
+                a.account_id,
+                a.started_city_at && stamp(a.started_city_at),
+              ]
+                .filter(Boolean)
+                .join(" · ");
+              return (
+                <article key={i}>
+                  <div className="step-head">
+                    <strong>{title}</strong>
+                    <Badge value={a.status} />
+                  </div>
+                  {meta && <p>{meta}</p>}
+                  {a.ready_city_at &&
+                    ACTIVE_ACTION.has((a.status || "").toLowerCase()) && (
+                      <p>Result due {stamp(a.ready_city_at)}</p>
+                    )}
+                </article>
+              );
+            })}
           </section>
           <section className="panel">
             <h2>Transfers</h2>
@@ -581,10 +695,19 @@ export function CasePage({
               <article key={i}>
                 <small>{stamp(t.city_time)}</small>
                 <strong>
-                  {t.from_bank} {t.from_account} → {t.to_bank} {t.to_account}
+                  {[t.from_bank || "Unknown", t.from_account]
+                    .filter(Boolean)
+                    .join(" ")}{" "}
+                  →{" "}
+                  {[t.to_bank || "Unknown", t.to_account]
+                    .filter(Boolean)
+                    .join(" ")}
                 </strong>
                 <p>
-                  {money(t.amount)} · {money(t.attributed_amount)} traced
+                  {money(t.amount)} ·{" "}
+                  {t.attributed_amount > 0
+                    ? money(t.attributed_amount) + " traced"
+                    : "Not traced"}
                 </p>
               </article>
             ))}
