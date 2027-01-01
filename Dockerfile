@@ -10,6 +10,7 @@ RUN --mount=from=ghcr.io/astral-sh/uv:0.13.1,source=/uv,target=/bin/uv \
     uv sync --locked --no-dev --no-cache --compile-bytecode --no-python-downloads
 
 COPY backend/app ./app
+COPY data /app/data
 
 USER nobody
 # One process: the workers run inside it. sh is needed for ${PORT}, and exec passes on Render's stop signal.

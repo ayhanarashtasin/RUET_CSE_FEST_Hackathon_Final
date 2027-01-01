@@ -271,3 +271,23 @@ CREATE TABLE IF NOT EXISTS evidence (
     received_city_at TIMESTAMPTZ,
     UNIQUE (run_key, case_id, evidence_id)
 );
+
+-- Added in S2 to S5 --------------------------------------------------------------------------------------------
+ALTER TABLE llm_calls ADD COLUMN IF NOT EXISTS message_id TEXT;              -- so that a case can take over the cost of reading its message
+CREATE INDEX IF NOT EXISTS llm_calls_hash_idx ON llm_calls (input_hash) WHERE status = 'ok';
+ALTER TABLE official_documents ADD COLUMN IF NOT EXISTS issuer TEXT;
+ALTER TABLE official_documents ADD COLUMN IF NOT EXISTS issued DATE;
+ALTER TABLE cases ADD COLUMN IF NOT EXISTS kind TEXT;                        -- THEFT, RELEASE or REFUSAL: which plan decisions.py follows
+ALTER TABLE cases ADD COLUMN IF NOT EXISTS state JSONB NOT NULL DEFAULT '{}';  -- the engine's own notes, not for the screens
+ALTER TABLE cases ADD COLUMN IF NOT EXISTS opened_city_at TIMESTAMPTZ;
+ALTER TABLE cases ADD COLUMN IF NOT EXISTS closed_city_at TIMESTAMPTZ;
+ALTER TABLE case_steps ADD COLUMN IF NOT EXISTS step_key TEXT;                -- the same step is added only once
+CREATE UNIQUE INDEX IF NOT EXISTS case_steps_key_idx ON case_steps (case_id, step_key);
+ALTER TABLE case_messages ADD COLUMN IF NOT EXISTS reply TEXT;                -- our answer to a message that needed no case
+ALTER TABLE case_messages ADD COLUMN IF NOT EXISTS replied_city_at TIMESTAMPTZ;
+ALTER TABLE actions ADD COLUMN IF NOT EXISTS purpose TEXT NOT NULL DEFAULT '';  -- info of ASK_CALLER, basis of a freeze: see "Retry keys"
+ALTER TABLE actions ADD COLUMN IF NOT EXISTS message_id TEXT;                 -- whom ASK_CALLER asks
+ALTER TABLE actions ADD COLUMN IF NOT EXISTS lasts_minutes INT;               -- of a temporary freeze
+CREATE INDEX IF NOT EXISTS actions_city_idx ON actions (run_key, city_action_id);
+CREATE INDEX IF NOT EXISTS actions_case_idx ON actions (case_id);
+CREATE INDEX IF NOT EXISTS case_messages_case_idx ON case_messages (case_id);

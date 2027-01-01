@@ -15,7 +15,8 @@ from pydantic import SecretStr
 from .config import settings
 
 # A field that is not in this list is not printed. `run` is the run_key: scrub() hides names with "key".
-FIELDS = {"attempt", "bank", "db", "duplicate", "error", "job", "kind", "ms", "n", "run", "source", "status"}
+FIELDS = {"action", "attempt", "bank", "case", "count", "db", "duplicate", "error", "job", "kind", "model", "ms", "n", "purpose",
+          "run", "source", "status"}
 
 _SECRETS = [s for v in vars(settings).values() if isinstance(v, SecretStr) and len(s := v.get_secret_value()) >= 6]
 _BANGLA_DIGITS = str.maketrans("০১২৩৪৫৬৭৮৯", "0123456789")

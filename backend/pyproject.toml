@@ -9,6 +9,7 @@ dependencies = [
     "psycopg-pool>=3.3.4",
     "psycopg[binary]>=3.3.11",
     "pydantic>=2.14.4",
+    "pymupdf>=2.3",
     "uvicorn>=0.58.0",
 ]
 

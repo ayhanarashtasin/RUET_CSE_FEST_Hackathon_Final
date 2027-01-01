@@ -72,3 +72,6 @@ class CityClient:
 
     async def close(self) -> None:
         await self._http.aclose()
+
+
+city = CityClient()

@@ -97,11 +97,12 @@ Tested on a team laptop with uvicorn 0.58.0 and psycopg 3.3.11, with and without
 ### Routing Policy (Deterministic First)
 1. **0 LLM calls** for: bank token handshakes, event deduplication, transfer graph tracing, balance/disputed-amount bounds, bank rule threshold/evidence checks, expiry scheduling, and retries.
 2. **Offline baseline doc prep**: `scripts/prepare_documents.py` parses the static `GET /v1/documents` library once into `data/prepared_documents.json`. Runtime uses the same single-doc parser ONLY when a mid-run rule-change event arrives.
-3. **Runtime tiered routing with automatic `429` / timeout fallback (VERIFIED LIVE on team keys):**
-   - **Scanned PDFs, PDF attachments & deep Bangla**: Primary `gemini-2.5-flash` (native `application/pdf` inline_data via AI Studio `v1beta`, verified live on scanned `BC-C08.pdf`!) → Fallback `gemini-2.5-flash-lite`.
-   - **Fast message triage, structured extraction, notice Q&A & replies**: Primary Groq `qwen/qwen3.8-27b` (~60 ms, low token overhead, verified live!) → Fallback `gemini-2.5-flash-lite` → Fallback `gemini-2.5-flash`.
-   - **Complex deception / conflicting-evidence reasoning**: Primary `gemini-2.5-flash` → Fallback Groq `openai/gpt-oss-120b` (with `max_tokens >= 2000` for reasoning budget) → Fallback Groq `qwen/qwen3.8-27b`.
-   - Always request structured JSON and validate with Pydantic before domain code uses any extracted claim.
+3. **One list of models for every question, tried in order** (`MODELS` in `backend/app/llm/router.py`, measured with the team's keys on 1 January, 12:20 PM). On a `429`, an error, a timeout or an answer that doesn't fit the schema, the next one is asked:
+   `gemini-3.1-flash-lite` → `gemini-3.5-flash-lite` → Groq `qwen/qwen3.8-27b` → Groq `openai/gpt-oss-120b` → `gemini-2.5-flash`.
+   - Scanned PDFs go only to the Gemini models (native `application/pdf`). All three read the scanned SMS of a practice problem correctly.
+   - **Groq allows only 100 requests a day for each model** and 8,000 tokens a minute, so it can only help out. Gemini's free limit counts for the whole project: laptops and Render share it, and it starts again at 2 PM local time.
+   - `gemini-2.5-flash-lite` no longer works for new keys (`404`).
+   - The model only reads: it turns a message, an answer, a scan or a changed rule into JSON, checked with Pydantic. Tracing, signs, amounts, evidence and deadlines are plain code. **If no model answers, simple rules in code read the text**, and the case goes on.
 4. **Reuse results:** before a call, look in `llm_calls` for a successful row with the same `input_hash` (model + prompt version + input). Repeated test runs then use no quota. Log the reuse as its own row with cost 0.
 
 ### Standardized USD Cost Table (Recorded in `llm_calls`, Summed per Case)
@@ -110,10 +111,10 @@ Even when running on free-tier API keys, meter every call using published standa
 | Provider | Model | Input USD / 1M tokens | Output USD / 1M tokens |
 |---|---|---:|---:|
 | `google` | `gemini-2.5-flash` | 0.30 | 2.50 |
-| `google` | `gemini-2.5-flash-lite` | 0.10 | 0.40 |
+| `google` | `gemini-3.1-flash-lite` | 0.25 | 1.50 |
+| `google` | `gemini-3.5-flash-lite` | 0.30 | 2.50 |
 | `groq` | `qwen/qwen3.8-27b` | 0.29 | 0.59 |
 | `groq` | `openai/gpt-oss-120b` | 0.15 | 0.75 |
-| `groq` | `openai/gpt-oss-20b` | 0.10 | 0.50 |
 
 - Log every attempt (including retries/fallbacks) into `llm_calls`.
 - Case total = `SUM(cost_usd)` for that `case_id` (stored/refreshed on `cases.estimated_llm_cost_usd`).
