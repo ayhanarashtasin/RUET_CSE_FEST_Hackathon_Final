@@ -10,10 +10,17 @@ One service for the five fictional banks of Byte City. People report stolen mone
 - **Explanations:** every step is saved with its reason, documents and evidence, as it happens.
 - **Failures:** events are saved before they are answered. After a crash the service fetches what it missed and carries on. A freeze request without an answer is looked up in the bank's list before it is sent again, so money isn't frozen twice.
 - Logs contain no keys, tokens, phone numbers or customer text.
+- **Portals:** the admin approves and suspends people, and sees activity, failures and what the models cost. An officer sees only the cases of their own bank: the timeline, freezes, a map of the money, linked cases and the official documents. Officers can write notices for customers and mark a decision in a closed case as wrong.
 
 A language model only reads: it turns messages and scans into data. Permissions, amounts, evidence and deadlines are plain code. If no model answers, simple rules in code read the text.
 
-Still to build: the portals for banks and admin. [TASKS.md](TASKS.md) has the order, and [AGENTS.md](AGENTS.md) the latest state.
+[docs/ARCHITECTURE_DIAGRAMS.md](docs/ARCHITECTURE_DIAGRAMS.md) shows how the parts fit together, [RUNBOOK.md](RUNBOOK.md) how to release, restart and check it, and [AGENTS.md](AGENTS.md) the latest state.
+
+## Open the portals on a laptop
+
+You need Node 24. In `frontend/`, run `npm ci` and `npm run build`, then start the backend as described below and open <http://127.0.0.1:8000/>. The first start creates one admin, one BCB officer and one NEON officer from `JWT_SECRET` and the three `SEED_*` email and password pairs in `.env`. Suspensions survive a restart.
+
+While you work on the screens, `npm run dev` in `frontend/` shows changes at once. Its proxy expects the backend on port 8001. The portal checks `tests/test_s6.py` and `tests/test_s7.py` also use port 8001. Run them only while nobody else uses the `dev` database: for a moment they suspend NEON.
 
 ## Run it on a laptop
 
