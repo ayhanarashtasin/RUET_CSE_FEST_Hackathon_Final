@@ -10,7 +10,22 @@ One service for the five fictional banks of Byte City. People report stolen mone
 - A new Test Runner container starts again at `R-1`. Its run gets its own records, and the old ones stay. So far only the self-check has tested this, with simulated events.
 - Logs contain no keys, tokens, phone numbers or customer text.
 
-Still to build: reading messages, opening and closing cases, freezing money, and the bank and admin portals. [TASKS.md](TASKS.md) has the order.
+- The admin can approve and suspend access, review activity and failures, and reconcile model costs. Officers can inspect authorized cases, review documents and manage their own notices.
+
+See the [architecture diagrams](docs/ARCHITECTURE_DIAGRAMS.md) and [release checklist](RUNBOOK.md). Validate investigation behavior on the combined engine build before submitting.
+
+## Inspect the portal locally
+
+Use Node 24. In `frontend/`, run `npm ci` and `npm run build` before starting FastAPI. Configure `JWT_SECRET` and all three `SEED_*` email and password pairs privately. The initial seed creates an admin and approved BCB and NEON officers. Existing suspensions survive restart.
+
+For a separate Windows portal session run the following from `backend/` on Neon dev.
+
+~~~powershell
+$env:SOURCE_LABEL = "portal-local-unique"
+uv run uvicorn app.main:app --host 0.0.0.0 --port 8001 --reload --loop asyncio:SelectorEventLoop
+~~~
+
+Choose a distinct label for each laptop. Open <http://127.0.0.1:8001/> or use `npm run dev` in `frontend/` for the Vite proxy. In a second backend terminal run `uv run python tests/test_s6.py` during an idle development window. It briefly suspends NEON portal access, restores it, and removes its fixtures. It never starts the Runner. For the full-run audit see [the runbook](RUNBOOK.md#full-run-database-checks).
 
 ## Run it on a laptop
 

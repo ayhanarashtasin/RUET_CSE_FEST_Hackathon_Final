@@ -30,13 +30,23 @@ The hosting provider and commands are team choices. Fill these rows from the act
 | Required information | Team entry |
 |---|---|
 | Platform, service name and deployed revision | Render free web service `golden-hour` (Docker, Singapore), `https://golden-hour-stcc.onrender.com`. Deployed revision: fill in after the last push before 4 PM |
-| Exact stop command or console steps for backend and worker | Pending deployment |
-| Exact restart command or console steps using the same version | Pending deployment |
-| How to confirm persistent storage and source identity are unchanged | Pending deployment |
-| How to verify the worker resumed and missed events were recovered | Pending rehearsal |
-| Where judges can see retained cases, timeline and costs | Pending rehearsal |
+| Stop both backend and workers | In the Render Dashboard service list, select only the Golden Hour web service matching the URL above. Choose **Suspend** in the action menu and confirm. Record the live revision first. |
+| Resume or restart | For a suspended service, select the same service and **Resume**. For an in-place restart of a running service, open **Manual Deploy ? Restart service**. Verify the revision is unchanged. |
+| Verify storage and source | Check the startup log for the main database label in [STACK.md](STACK.md) and `source=live`. Keep the City URL, credential and source label unchanged. Check `/health` and reopen a known case. |
+| Verify recovery | Compare Admin ? Activity before and after restart. Check later events and completed jobs, inspect Failures, and compare the case timeline and action count with the City dashboard. |
+| Inspect retained records | Officer ? Worklist ? case. Admin ? Model cost ? case. Confirm the same run and epoch, outcome, holds and cost. |
+
+These steps follow Render?s [suspend and resume controls](https://render.com/changelog/suspend-and-resume-services-in-bulk-from-the-render-dashboard) and [restart documentation](https://render.com/docs/deploys). A live rehearsal is still required. Never redeploy the latest commit during a judged restart.
 
 Rehearse on the local Runner while its clock is active. Note a case and pending request. Stop only your backend, allow events to accumulate, restart, and verify recovery without duplicate effects. Ensure the same procedure preserves deployed records. Do not stop or restart the organizers' infrastructure.
+
+## Full run database checks
+
+After the engine owner completes each S8 run at nine seconds per city minute, compare the dashboard with the application database. From `backend/` on Neon dev, run `uv run python tests/test_s8.py`. Each line identifies an inbox row, City run, epoch, creation time, status and speed. Select by timestamp as well as City ID because different sources can reuse IDs.
+
+Run `uv run python tests/test_s8.py --event EVENT_NUMBER --cases CASE_COUNT` with the first number from that line and the actual case count from the dashboard. This read-only check reports unfinished jobs, closure gaps, unresolved writes and holds, cross-run rows and cost mismatches. An intentional timeout or a scheduled job beyond run end needs manual explanation. A clean database check cannot verify externally accepted amounts, action timing, correctness of a refusal or the next customer reply.
+
+Record the deployed revision, run speed, case counts, unresolved findings and restart observations in the private team evidence log. Repeat on both full problems and under the CPU cap. Keep problem contents out of the repository.
 
 ## Google Form checklist
 
