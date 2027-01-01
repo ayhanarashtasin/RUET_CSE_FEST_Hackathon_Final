@@ -87,3 +87,22 @@ Update this with actual choices and measurements before presenting. Use observed
 | Bank-specific views | Expose the full incident to every participant | Limits disclosure. Some context is redacted. | Same case viewed from two authorized banks |
 
 Presentation marks prioritize engineering decisions (30), live system (25), fault tolerance (20), answers (15) and story/value (10). Details and the final score formula are in [PRD.md](PRD.md).
+
+
+## Bonus verification after merge
+
+The portal tests use temporary fictional rows. Run `uv run python tests/test_s7.py` from `backend/` with the separate port 8001 service on Neon dev. This verifies projections, structured feedback and a simulated decision consumer. Remove any claim of a live bonus from the submission unless the corresponding walkthrough succeeds on the merged system.
+
+1. **Private logs.** Capture the application container’s combined stdout and stderr from before the start through the end of one full run. From `backend/`, pipe that stream to `uv run python tests/audit_logs.py`. For the application container named in S8, the PowerShell command is `docker logs golden-hour 2>&1 | uv run python tests/audit_logs.py`. Use UTF-8 output. Inspect only the counts. Both start and end must be present and phone and credential counts must be zero. Check that all worker, HTTP and model output went through the same stream. The scanner checks local, masked, international and Bangla formats. It cannot prove that an omitted log stream is safe. Never publish the raw logs.
+2. **Linked cases.** Sign in as an approved officer. Open a case with a positively attributed transfer into an account also reached by a different attributed transfer in a second case in the same run. Find **Linked cases** and follow the reference. Confirm distinct outcomes and amounts. An officer who lacks the second case should see no link. Cash withdrawals, unknown recipients and zero-attribution transfers do not establish a link. A shared destination alone does not establish guilt.
+3. **Money map.** Open a case with transfer records. Follow the time labels and bank arrows from debit to destination. Compare the transfer and traced amounts with **Transfers**, then compare the hold badges with **Freezes**. Choose **Traced only** to hide zero-attribution transfers. Check that cash exits are marked separately and no foreign account identifiers are visible.
+4. **Officer corrections.** Open a closed case with a visible step at your own bank. Choose **Mark decision wrong**, select the step, an observed pattern and the check to repeat, then explain the mistake. Record the correction ID. The original case must stay closed. Inspect a later case at that bank with the same observed pattern. Confirm the decision actually performed the check, stayed within current official rules and recorded **Applied officer correction** with that ID and a concrete explanation. Another bank must not see that note.
+
+### Merge contract for the decision engine
+
+The engine owner must wire the two async functions in `backend/app/domain/corrections.py` into the decision path. These hooks use an existing dict-row database connection. The portal never writes an application record.
+
+- After recording trace facts and before a decision, call `await matching_reviews(conn, case_id, bank)`. For each review, use `review.category` to rerun the indicated verification or include its fixed `review.instruction` in the reasoning step. Use only the engine’s own evidence, authority and rule checks to decide.
+- After actually performing the check, call `await record_review(conn, case_id, bank, review, how_applied)` in the transaction saving the decision. Give a bank-safe explanation based on what happened. Skip this call for a mere match or an unavailable check. Repeated application of the same correction to a case is idempotent.
+- Matching requires a later case from the same source and bank with a matching fact. Only the newest correction per check is returned. Officer prose stays outside engine prompts. The original officer can read it on the source case.
+- Ordinary Q&A must fetch active `bank_notices` for the message bank on each request. Include current notice content in any answer cache key. The freeze policy must never consult notices.

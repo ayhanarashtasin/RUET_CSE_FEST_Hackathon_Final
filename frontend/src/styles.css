@@ -702,3 +702,57 @@ button:disabled {
     transition: none !important;
   }
 }
+
+.diagram {
+  overflow: auto;
+  max-height: 460px;
+  background: #fcfdfe;
+}
+.diagram svg {
+  margin: auto;
+  max-width: none;
+  display: block;
+}
+.diagram text {
+  font-size: 13px;
+  text-anchor: middle;
+}
+.diagram .amount,
+.diagram .portion {
+  paint-order: stroke;
+  stroke: #fcfdfe;
+  stroke-width: 5px;
+  stroke-linejoin: round;
+}
+.diagram .amount {
+  fill: var(--ink);
+  font-weight: 600;
+  font-size: 15px;
+}
+.diagram .traced {
+  color: #097055;
+  fill: currentColor;
+}
+.diagram .cash {
+  color: #ac3523;
+  fill: currentColor;
+}
+.diagram .other {
+  color: #526479;
+  fill: currentColor;
+}
+.diagram path.flow {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.5;
+}
+.diagram path.other.flow {
+  stroke-dasharray: 5 4;
+}
+.map-holds {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 25px;
+  border-top: 1px solid var(--line);
+  padding: 14px 22px;
+}

@@ -12,6 +12,8 @@ One service for the five fictional banks of Byte City. People report stolen mone
 
 - The admin can approve and suspend access, review activity and failures, and reconcile model costs. Officers can inspect authorized cases, review documents and manage their own notices.
 
+Officers can follow transfers on a bank-by-bank map, open other authorized cases sharing a traced destination, and flag a decision on a closed case. The [bonus walkthrough](RUNBOOK.md#bonus-verification-after-merge) distinguishes local checks from live proof and identifies the engine hooks needed for feedback to affect later decisions.
+
 See the [architecture diagrams](docs/ARCHITECTURE_DIAGRAMS.md) and [release checklist](RUNBOOK.md). Validate investigation behavior on the combined engine build before submitting.
 
 ## Inspect the portal locally

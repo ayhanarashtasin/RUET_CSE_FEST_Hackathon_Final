@@ -9,6 +9,8 @@ import {
   ShieldCheck,
   CircleHelp,
 } from "lucide-react";
+import { MoneyMap, LinkedCases } from "./MoneyMap";
+import { Corrections, Applied } from "./Corrections";
 import { useRecords } from "../lib/api";
 import { Badge, Heading, Loading, Empty, money, stamp, usd } from "../ui";
 
@@ -34,7 +36,7 @@ type Case = Run & {
   last_time: string;
   last_step: string;
 };
-type Hold = Run & {
+export type Hold = Run & {
   case_id: number | null;
   bank_id: string;
   freeze_id: string;
@@ -46,6 +48,7 @@ type Hold = Run & {
   basis_doc_id: string;
 };
 type Step = {
+  id: number;
   seq: number;
   city_time: string;
   step_type: string;
@@ -58,10 +61,26 @@ type Step = {
   doc_refs: unknown[];
   evidence_refs: unknown[];
 };
-type Detail = {
+export type Detail = {
+  viewer_bank?: string;
+  patterns?: string[];
+  checks?: string[];
+  applied?: { id: number; how_applied: string }[];
+  submitted?: {
+    id: number;
+    wrong_decision: string;
+    correction_note: string;
+    pattern_tags: string[];
+  }[];
   case: Case;
   holds: Hold[];
   steps: Step[];
+  linked?: {
+    id: number;
+    city_case_id: string;
+    status: string;
+    to_bank: string;
+  }[];
   messages: {
     message_id: string;
     city_time: string;
@@ -452,6 +471,9 @@ export function CasePage({
           Estimated model cost<strong>{usd(c.cost_usd)}</strong>
         </div>
       </div>
+      {!admin && transfers.length > 0 && (
+        <MoneyMap transfers={transfers} holds={holds} />
+      )}
       <div className="columns">
         <div>
           <section className="panel">
@@ -492,6 +514,7 @@ export function CasePage({
                   )}
                 </li>
               ))}
+              <Applied items={data.applied} />
             </ol>
           </section>
           {!!messages.length && (
@@ -531,6 +554,8 @@ export function CasePage({
         </div>
         <div>
           <Holds holds={holds} />
+          {!admin && <Corrections data={data} refresh={state.refresh} />}
+          {!admin && <LinkedCases items={data.linked || []} />}
           <section className="panel">
             <h2>Actions</h2>
             {!actions.length && <Empty>No actions requested yet.</Empty>}

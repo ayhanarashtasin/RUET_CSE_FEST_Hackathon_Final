@@ -61,9 +61,11 @@ def fixtures(conn):
         VALUES (%s,%s,'F-1','FILE','MSG-1','private-bcb')
     """, (run, shared))
     conn.execute("""
-        INSERT INTO case_transfers(run_key,case_id,transfer_id,from_bank,to_bank,from_account,to_account,amount)
-        VALUES (%s,%s,'TX-1','BCB','NEON','private-bcb','private-neon',12000)
-    """, (run, shared))
+        INSERT INTO case_transfers(run_key,case_id,transfer_id,from_bank,to_bank,from_account,to_account,amount,attributed_amount,city_time)
+        VALUES (%s,%s,'TX-1','BCB','NEON','private-bcb','private-neon',12000,12000,'2027-01-01 08:00+06'),
+               (%s,%s,'TX-2','BCB','NEON','unrelated-source','private-neon',3200,3200,'2027-01-01 08:01+06'),
+               (%s,%s,'TX-3','NEON','CASH','private-neon','CASH',5000,5000,'2027-01-01 08:04+06')
+    """, (run, shared, run, private, run, shared))
     conn.execute("""
         INSERT INTO freezes(run_key,case_id,freeze_id,bank_id,account_id,amount,kind,status,expires_city_at)
         VALUES (%s,%s,'FZ-1','NEON','private-neon',7000,'TEMPORARY','UNDER_REVIEW','2027-01-01 08:30+06')
@@ -88,6 +90,8 @@ def fixtures(conn):
 def blocked(token, case):
     routes = [("GET", "cases"), ("GET", f"cases/{case}"), ("GET", "documents"),
               ("GET", "notices"), ("POST", "notices"), ("PUT", "notices/0"), ("DELETE", "notices/0")]
+    request("POST", f"portal/cases/{case}/corrections", token, 403, step_id=1,
+            pattern="uncertain", category="evidence", note="Check the file")
     for method, path in routes:
         body = {"title": "Test", "content": "Blocked"} if method in ("POST", "PUT") else {}
         request(method, "portal/" + path, token, 403, **body)
@@ -160,6 +164,9 @@ def check(conn):
     n = request("GET", path, neon)
     b = request("GET", path, bcb)
     assert "private-bcb" not in str(n) and "private-neon" not in str(b)
+    assert not n["linked"] and [link["id"] for link in b["linked"]] == [private]
+    assert "unrelated-source" not in str(b)
+    assert b["transfers"][1]["to_bank"] == "CASH"
     assert not n["messages"] and not n["evidence"] and b["messages"][0]["attachments"]
     assert b["steps"][1]["doc_refs"] == ["D-1"] and b["steps"][1]["evidence_refs"] == ["F-1"]
     assert "hidden-detail" not in str(b)

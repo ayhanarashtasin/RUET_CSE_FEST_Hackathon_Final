@@ -88,6 +88,25 @@ flowchart TD
 
 All runs are available through these checks. The worklist sorts by case creation time. The database anchors the city clock for each run. The browser advances it using elapsed time and the run's speed until the next refresh. It never schedules bank actions.
 
+## Optional case views and review checks
+
+~~~mermaid
+flowchart LR
+    transfers[(Traced transfers)] --> visibility[Officer case projection]
+    holds[(Freezes)] --> visibility
+    visibility --> map[Bank lanes and traced amounts]
+    visibility --> link[Visible cases sharing a destination in this run]
+    officer[Officer] --> closed{Own visible step in a closed case?}
+    closed -->|Yes| notes[(Correction and structured tags)]
+    notes --> match[Match same bank and source on a later case]
+    facts[(Current case facts)] --> match
+    match -. Fixed verification prompt .-> decision[Engine decision]
+    decision -. Record only after verification .-> applied[(Applied corrections)]
+    applied --> timeline[Same bank timeline]
+~~~
+
+The dotted arrows are the merge points for the engine owner. The [runbook](../RUNBOOK.md#merge-contract-for-the-decision-engine) specifies the call order and explains how to distinguish a suggested check from one the engine performed. The portal never sends officer notes to a model.
+
 ## Review after merging
 
 Check the actual worker handlers against the [implementation plan](../TASKS.md) and add any new engine paths to the service diagram before submitting. The [release checklist](../RUNBOOK.md) separates local fixtures, full-run observations and deployment evidence.
