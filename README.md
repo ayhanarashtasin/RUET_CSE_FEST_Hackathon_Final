@@ -4,13 +4,16 @@ One service for the five fictional banks of Byte City. People report stolen mone
 
 ## What works now
 
-- Byte City sends events to `POST /events`. Each one is saved once in Postgres and then answered, normally in less than half a second. A background worker does the rest.
-- The service connects every bank that joins a run, and follows the run's start, city clock and end.
-- After a crash or a restart it carries on with the same run. Byte City sends the missed events again, and they are saved then.
-- A new Test Runner container starts again at `R-1`. Its run gets its own records, and the old ones stay. So far only the self-check has tested this, with simulated events.
+- **Messages:** people write in Bangla, Banglish or English, sometimes with a scanned SMS or police report. Thefts, requests to lift a freeze and questions about other people's accounts become cases. Everything else gets a direct answer in the person's language.
+- **Cases:** each case runs to its end without a person. The service finds the payment in the banks' records, follows the money from account to account, decides for each receiver whether it looks honest, and asks that bank to freeze only the stolen amount that is still there.
+- **Bank rules:** all 97 official documents are loaded. The rules in force at that minute decide which evidence, approval, limit or channel a request needs. A rule that changes during a run counts for that run only, also for freezes of closed cases.
+- **Explanations:** every step is saved with its reason, documents and evidence, as it happens.
+- **Failures:** events are saved before they are answered. After a crash the service fetches what it missed and carries on. A freeze request without an answer is looked up in the bank's list before it is sent again, so money isn't frozen twice.
 - Logs contain no keys, tokens, phone numbers or customer text.
 
-Still to build: reading messages, opening and closing cases, freezing money, and the bank and admin portals. [TASKS.md](TASKS.md) has the order.
+A language model only reads: it turns messages and scans into data. Permissions, amounts, evidence and deadlines are plain code. If no model answers, simple rules in code read the text.
+
+Still to build: the portals for banks and admin. [TASKS.md](TASKS.md) has the order, and [AGENTS.md](AGENTS.md) the latest state.
 
 ## Run it on a laptop
 
@@ -39,7 +42,7 @@ The log must show the right database and your own label, for example `db=ep-spri
 | What | How | Expected |
 |---|---|---|
 | Alive, with its database | <http://localhost:8000/health> | `{"status":"ok","database":"ok"}` |
-| Self-check | `uv run python tests/test_s1.py` in `backend/` | `S1 self-check passed`. It uses the `dev` database, a stand-in City, and deletes its own rows |
+| Self-checks | In `backend/`, each with `uv run python`: `tests/test_s1.py`, `tests/test_rules.py`, `tests/test_intake.py`, `tests/test_tracer.py`, `tests/test_cases.py` | Each ends with "passed". They use the `dev` database and a stand-in City, call no model, and delete their own rows |
 | Connection | **Check connection** in the Runner's dashboard | `Us to you: connected` |
 | A real run | Start `test-1` in the dashboard | Every joining bank connects, then the clock starts |
 | Repeated event | Open a sent event, press **Send again** | The log shows `duplicate=True`, and nothing happens twice |
@@ -60,8 +63,16 @@ Render uses the same image and sets `PORT` itself. It needs the variables from [
 | `api/events.py` | Checks the key, finds the right run, saves the event and its job |
 | `worker.py` | Runs the jobs, tries again after a failure, picks up work after a crash |
 | `city_client.py` | Calls Byte City, at most 8 requests a second per run |
+| `domain/decisions.py` | What to do with a message, and what to do next in a case |
+| `domain/cases.py` | One case: its timeline, its actions at the banks, and their results |
+| `domain/tracer.py`, `domain/judge.py` | Follow the money, and decide whether a receiver looks honest |
+| `domain/rules.py` | The official bank rules, and how a rule change is read |
+| `domain/intake.py`, `domain/texts.py` | Read messages, answers and files, and write the replies |
+| `llm/router.py` | Asks a language model, tries the next one if it fails, and records the cost |
 | `schema.sql`, `db.py` | The tables and the connection pool |
 | `logging_utils.py` | The only way to log. Removes private data |
 | `config.py`, `main.py` | Settings, start and stop, `/health` |
+
+`scripts/prepare_documents.py` reads the 97 documents from Byte City into `data/prepared_documents.json`. Run it again if Byte City's library changes.
 
 The plan and the rules start in [AGENTS.md](AGENTS.md).

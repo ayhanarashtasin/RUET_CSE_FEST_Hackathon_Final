@@ -51,6 +51,13 @@ class StandInCity:
 
 city = StandInCity()
 worker.city = CityClient(transport=httpx.MockTransport(city))
+
+
+async def saved_is_enough(_event: dict) -> None:
+    """This file checks how events are received. What a message leads to is checked elsewhere."""
+
+
+worker.HANDLERS["MESSAGE"] = saved_is_enough
 http = httpx.AsyncClient(transport=httpx.ASGITransport(app=app, raise_app_exceptions=False), base_url="http://backend")
 
 

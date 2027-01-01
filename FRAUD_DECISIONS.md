@@ -73,7 +73,7 @@ At an unconnected bank, judge from the account type, opening date, monthly total
 
 ## 5. Plan the minutes
 
-Money keeps moving while actions run. The time each action takes is in [BYTE_CITY_API.md](BYTE_CITY_API.md) §4. Every action has its own `ready_at`, so send independent actions together. **(Not tried: check in the first run that their times overlap. If they don't, keep the order below.)**
+Money keeps moving while actions run. The time each action takes is in [BYTE_CITY_API.md](BYTE_CITY_API.md) §4. Every action has its own `ready_at`, and their times overlap freely, so send independent actions together.
 
 **When a theft case opens:**
 
@@ -91,21 +91,21 @@ If several accounts hold stolen money, act on wallets first, then on the largest
 
 **Bank by bank:**
 
-- **BCB** — One request per account per case. Check the amount, the evidence and the approval before sending. A rejected request may already use up the only chance **(not tried)**.
-- **DOEL** — More than 50,000 in one wallet means several requests, each with its own part number and key. Send them together.
+- **BCB** — One request per account per case. Check the amount, the evidence and the approval before sending. Only an accepted request uses up the chance, a rejected one doesn't.
+- **DOEL** — More than 50,000 in one wallet means several requests, each with its own part number and key. Send them together. An accepted DOEL freeze needs 2 more minutes to start, so plan 8.
 - **NEON up to 25,000** — Use `NB-M03` with the trace. Check that `kind` comes back `PERMANENT`.
 - **NEON above 25,000** — With a matching police report, use `NB-M03`. Without one, use `NB-C14` and the table below. Never split an amount to stay under 25,000. Only DOEL's circular allows separate requests.
-- **OHB** — Look the account up first, or the account check does not count. Choose the channel from the city time when you send. If the answer is `WRONG_CHANNEL`, send again at once with the other channel and a new key. **(Not tried: whether the bank looks at the sending time or at `ready_at`.)**
-- **SKY** — Send the request the moment the `ST-` arrives.
+- **OHB** — Look the account up first, or the account check does not count. Choose the channel from the city time when you send. If the answer is `WRONG_CHANNEL`, send again at once with the other channel and a new key. The bank looks at the sending time. After a `504` never send a freeze request again blindly: OHB ignores retry keys there and freezes twice. Look it up with `LIST_REQUESTS` first.
+- **SKY** — Send the request the moment the `ST-` arrives. A freeze takes 14 minutes there.
 
-**NEON temporary freeze.** Count from the city time of the accepted `ACTION_RESULT`. **(Not tried: let one lapse in a test run and compare `FREEZE_LAPSED.at`.)**
+**NEON temporary freeze.** Count from the city time of the accepted `ACTION_RESULT`. **It lasts 20 minutes, not the 30 that `NB-C14` says** (measured in three runs).
 
 | Minute | Do this |
 |---|---|
-| 0 | Save the end time (minute 30) on the freeze record and schedule the jobs below |
+| 0 | Save the end time (minute 20) on the freeze record |
 | As soon as the evidence is there | `CONFIRM_FREEZE` (3 minutes). Up to 25,000 the trace is enough, so confirm at once |
-| 20 | No police report yet: renew the freeze. Send `REQUEST_FREEZE` with `NB-C14` again on the same case, with a new key (about 6 minutes). Minute 23 is the latest. After `"renewed": true`, start counting again |
-| 26 | Last safe minute to send a confirm |
+| 12 | No police report yet: renew the freeze. Send `REQUEST_FREEZE` with `NB-C14` again on the same case, with a new key (about 6 minutes). Minute 14 is the latest. After `"renewed": true`, start counting again |
+| 16 | Last safe minute to send a confirm |
 
 **Near the end of the run** (`ends_at`):
 

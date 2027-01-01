@@ -1,6 +1,6 @@
 # Byte City · Verified Integration Contract (v1)
 
-**Status** — Checked on 1 January 2027 against the Runner's own reference (`/openapi.json`, `/API.md`) and all 97 documents from `GET /v1/documents`. One real run confirmed joining, starting, repeated events, the inbox and stopping (end of §2). **Replies, cases, actions and rule changes have not been tried yet.** Lines marked **(not tried)** come from the written reference only. Confirm them in your first runs and correct this file.  
+**Status** — Checked on 1 January 2027 against the Runner's own reference (`/openapi.json`, `/API.md`) and all 97 documents from `GET /v1/documents`. Real runs confirmed joining, starting, repeated events, the inbox and stopping (end of §2), and replies, cases, all eight actions, rule changes and bank timeouts (§4, "Seen in real runs"). **Where that list differs from a bank document, follow the list.**  
 Every request schema enforces `additionalProperties: false` — never send extra fields. All money amounts are **whole Taka integers**. Timestamps are ISO-8601 (`2027-01-01T23:10:00+06:00`).
 
 ---
@@ -70,7 +70,7 @@ Only `POST .../actions` has a city-minute delay. All other routes respond immedi
 - `GET /v1/runs/{run}/inbox?after={n}` → `{events: [...]}` — **Primary restart catch-up endpoint!**
 - `GET /v1/runs/{run}/documents?issuer=&format=&limit=50&offset=0` → Run-specific docs with `withdrawn_at`.
 - `GET /v1/runs/{run}/actions/{action}` → `{action_id, case_id, type, started_at, ready_at, result|null}`.
-- `GET /v1/runs/{run}/freezes/{freeze}` → `{freeze_id, account_id, amount, kind: TEMPORARY|PERMANENT, basis, status: STARTING|ACTIVE|UNDER_REVIEW|LAPSED|RELEASED}`. **There is no expiry field**, so the code must count a temporary freeze's 30 minutes itself.
+- `GET /v1/runs/{run}/freezes/{freeze}` → `{freeze_id, account_id, amount, kind: TEMPORARY|PERMANENT, basis, status: STARTING|ACTIVE|UNDER_REVIEW|LAPSED|RELEASED}`. **There is no expiry field**, so the code must count a temporary freeze's time itself: 20 minutes from `ACCEPTED` (§4).
 - `GET /v1/runs/{run}/files/{file}` → raw `application/pdf` bytes.
 
 ### Immediate Lookups (0 City Time)
@@ -97,10 +97,10 @@ Only `POST .../actions` has a city-minute delay. All other routes respond immedi
 
 | `type` | City Min | Request Fields | Result Shape |
 |---|---:|---|---|
-| `WATCH_ACCOUNT` | 1 | `account_id`, `minutes` (`5..30`) | `{account_id, ends_at}`. Also works at an unconnected bank, but shows less **(not tried)**. If it returns `403 BANK_NOT_CONNECTED`, look up the account's transfers every 1–2 city minutes instead |
+| `WATCH_ACCOUNT` | 1 | `account_id`, `minutes` (`5..30`) | `{account_id, ends_at}`. Also works at an unconnected bank. Its `TRANSFER_SEEN` shows less (from the reference: nothing moved while we watched) |
 | `ASK_CALLER` | 5 | `info` (1 of 9 enums below), optional `message_id` (without it, the case's first caller is asked) | `{status: AVAILABLE\|LATER\|NONE, evidence_id?, text?, attachments?}` |
 | `SEND_CODE` | 1 | `account_id` | `{phone, code}` (connected banks only; then ask caller `ONE_TIME_CODE`) |
-| `REQUEST_FREEZE` | ~6 (`ready_at` exact) | `account_id`, `amount` (int), `basis` (doc ID), `evidence[]`, optional `channel: "NIGHT"` | `{status: ACCEPTED\|REJECTED, freeze_id?, kind?: TEMPORARY\|PERMANENT, renewed?, reason?}` |
+| `REQUEST_FREEZE` | 6, unconnected bank 14 (`ready_at` exact) | `account_id`, `amount` (int), `basis` (doc ID), `evidence[]`, optional `channel: "NIGHT"` | `{status: ACCEPTED\|REJECTED, freeze_id?, kind?: TEMPORARY\|PERMANENT, renewed?, reason?}` |
 | `CONFIRM_FREEZE` | 3 | `freeze_id`, `basis`, `evidence[]` | `{status: ACCEPTED\|REJECTED, freeze_id?, kind?, reason?}` |
 | `RELEASE_FREEZE` | 2 | `freeze_id`, `reason`, `evidence[]` | `{status: ACCEPTED\|REJECTED, freeze_id?, reason?}` |
 | `ESCALATE` | 8 | `account_id`, `amount` (int), `evidence[]` | `{status: APPROVED\|REFUSED, evidence_id? ("AP-..."), account_id?, amount?, reason?}` |
@@ -143,10 +143,47 @@ Evidence lasts the whole run, so reuse it when a rule changes.
 
 A corrected request after a rejection is a **new** attempt, so it needs a new `Idempotency-Key`.
 
+### Seen in real runs: how actions behave
+*Checked on 1 January 2027 in 17 short runs of D4–D8, D10, D12, test-7 and test-8, all at 1 second per city minute. The first five points differ from the written reference or from the bank documents. Follow what is written here.*
+
+**Surprises**
+1. **Never repeat an OHB freeze request after a `504`, not even with the same key.** OHB ignores the `Idempotency-Key` of `REQUEST_FREEZE`, also without a `504` before, so each repeat became one more freeze. The request behind the `504` had worked too. It gets no `action_id` and no `ACTION_RESULT`, and the run view doesn't list its freeze. `LIST_REQUESTS` shows it: first `PENDING`, after 6 minutes `ACCEPTED` with its `freeze_id`.
+2. **A DOEL freeze protects nothing for 2 minutes after `ACCEPTED`** (`STARTING`), although `DW-C11` says it starts at once. A freeze of 35,000 was accepted at 23:29, the 35,000 were cashed out at 23:30, and the freeze still became `ACTIVE` with 35,000. So plan 8 minutes at DOEL, and count money as protected only if the account's balance covers its freezes once they are `ACTIVE`. At BCB, NEON and OHB freezes were `ACTIVE` immediately.
+3. **NEON's temporary freeze lasts 20 minutes from `ACCEPTED`, not the 30 in `NB-C14`** (two runs, to the second). A renewal needs 6 minutes, so send it at most 13 minutes after `ACCEPTED`. Then 20 new minutes start.
+4. **A freeze at the unconnected bank takes 14 minutes, not 6** (seen at SKY). Always plan with the `ready_at` of the answer.
+5. **The first freeze request at a bank can fail:** `504` at OHB (D8 and test-8), `503` at NEON (test-8). Later requests and all lookups worked. After the `503` the same key and body gave a normal `202`. Be ready for both errors on any action at any bank.
+
+**Time and money**
+- **Everything is decided at `ready_at`, not when you send.** Until then the bank reserves nothing and the account shows no freeze. If the money leaves first, the answer is `INSUFFICIENT_BALANCE`. If the rule changes first, the old `basis` gives `BASIS_INVALID`: send it again at once under the new document.
+- **Exception: OHB looks at the sending time for `channel`.** Sent at 23:27 and decided at 23:33: accepted without `NIGHT`, `WRONG_CHANNEL` with it. Sent at 23:32 it was the other way round.
+- **All times in the table are exact,** and actions overlap freely, also within one case. Send independent ones together.
+- **A cash-out takes its planned amount from whatever isn't frozen.** With 20,000 of 38,236 frozen, a 35,000 cash-out still took the other 18,236.
+
+**Freezes, approvals and releases**
+- **Retry keys work for freezes at BCB, DOEL, NEON and SKY** and for the other action types (not tried: confirming and releasing at OHB). Same key and same body: `202` with the first `action_id` and the first `ready_at`. Same key, other body: `409 KEY_REUSED`. Equal bodies with different keys make **two freezes**.
+- **Kind:** `NB-C14` gives `TEMPORARY`, every other basis `PERMANENT`.
+- **OHB doesn't compare the amount with the trace:** it accepted 30,000 with one `TX-` of 25,000, and 70,000 in all where 50,000 had arrived. Not known for the other banks. Our own code must keep a freeze to the reported money.
+- **The limits are inclusive:** BCB accepted exactly 100,000 without an approval, NEON exactly 25,000 with the `TX-` alone. DOEL answered `OVER_LIMIT` to 50,001.
+- **Renewal:** `"renewed": true`, the **same `freeze_id`** and the **old amount**, even if you ask for more. Another case gets its own temporary freeze on the same account.
+- **Confirmation** keeps the ID and makes it `PERMANENT`: `TX-` alone up to 25,000, `TX-` and the report's `F-` above. Without the report: `POLICE_REPORT_REQUIRED`, and the freeze stays as it was. After it lapsed: `FREEZE_ENDED`.
+- **A report that comes `LATER` can take 40 minutes.** Renew until it is there, then confirm at once. A new `NB-M03` request needs 6 minutes and can miss the cash-out.
+- **BCB, second request in one case:** `DUPLICATE_REQUEST` only if an earlier one was **accepted** and not released. A **rejected** request doesn't use up the chance. Another case may ask for the same account again.
+- **BCB above 100,000:** `OVER_LIMIT` without an approval. The `AP-` covers every amount up to the approved one and can be used again. `ESCALATE` does compare: for more than the listed `TX-` amounts add up to, it is `REFUSED` with `EVIDENCE_MISSING`. So list every transfer that makes up the amount.
+- **Releases: the bank checks the type of evidence, not the story.** NEON refused the account ID alone, the statement alone and a statement about something else (`EVIDENCE_MISSING`). It accepted the account ID with the `SOURCE_OF_MONEY` answer, also for a doubtful story. BCB and OHB accepted the release of our own correct freezes. Only our code can protect the money here.
+- **Our own wrong freeze** can be lifted at BCB and OHB with the account ID and the `TX-`. DOEL and SKY answered `EVIDENCE_MISSING` to the victim's `HOW_IT_HAPPENED` answer: they ask for a `SOURCE_OF_MONEY` statement (§5).
+- **Unconnected bank:** freezing, several requests in one case and `WATCH_ACCOUNT` work. `own_freezes` lists our freezes. `SEND_CODE` gives `403 BANK_NOT_CONNECTED`.
+- **One-time code:** the owner's `ONE_TIME_CODE` answer is a sentence that contains the code. Ask after the `SEND_CODE` result.
+
+**Cases and replies**
+- **Rule change:** the freeze becomes `UNDER_REVIEW`, and its closed case accepts every action again, also `ASK_CALLER` and new freezes. An `ST-` from before the change still counts. After the confirmation the case answers `CASE_CLOSED` again.
+- **Close:** pending actions don't block it, and their results still arrive. The City checks neither `evidence` (an unknown ID or a `MSG-` gives `200`) nor empty texts, so our own code must.
+- **Reply:** works for a message with or without a case, and a second reply is accepted too. So nothing stops us from answering twice. A message with a reply can still open a case.
+- **One message belongs to one case** (`409 MESSAGE_IN_CASE` with its `case_id`). One case can hold messages from several callers.
+
 ### Critical HTTP Error Handling
 - `429 SLOW_DOWN`: Back off ~0.5–1.0s and retry (stay <= 8 req/s per run).
 - `503 BANK_UNAVAILABLE`: Request **did not happen** — safe to retry with bounded backoff.
-- `504 BANK_TIMEOUT`: No `action_id` returned; request **may or may not have worked**. Mark action `unknown`, retry with the **exact same `Idempotency-Key`** and/or call `LIST_REQUESTS` to reconcile before deciding next step!
+- `504 BANK_TIMEOUT`: No `action_id` returned; request **may or may not have worked**. Mark the action `unknown` and call `LIST_REQUESTS` first. Only if the request isn't there, send it again with the **exact same `Idempotency-Key`**. OHB doesn't recognise keys of freeze requests, so there a blind retry freezes twice.
 - `409 KEY_REUSED`: Same `Idempotency-Key` sent with different payload — a bug on our side. Save the exact body with its key and resend that body unchanged. **Do not build the key from the body alone:** two equal 50,000 Tk DOEL requests, or a NEON renewal, would get the first action back and nothing new would happen. Key format: [ARCHITECTURE.md](ARCHITECTURE.md), "Retry keys".
 - `409 MESSAGE_IN_CASE`: Response includes `case_id` of the existing case!
 - `409 RUN_NOT_STARTED`: connect every joined bank first. `409 RUN_FINISHED`: stop acting, reading still works. `409 CASE_CLOSED`: no more actions unless one of its freezes is `UNDER_REVIEW`.
@@ -189,10 +226,10 @@ All five banks: freeze only the reported money that reached the account, never t
 
 | Bank | `basis` | Evidence | Amount | Watch out |
 |---|---|---|---|---|
-| BCB | `BC-M04` | `TX-`. Above 100,000 also `AP-` | Up to and including 100,000 without approval | **One request per account per case. Never split.** A second is refused, whatever the amount. Get the approval before sending |
+| BCB | `BC-M04` | `TX-`. Above 100,000 also `AP-` | Up to and including 100,000 without approval | **One request per account per case. Never split.** After an accepted one, a second is refused, whatever the amount. Get the approval before sending |
 | DOEL | `DW-C11` | `TX-` | At most 50,000 per request. Send **separate requests** for more | Citing `DW-M02` is refused. It replaces only §1 of `DW-M02` |
 | NEON, normal | `NB-M03` | `TX-`. Above 25,000 also the police report `F-` | Any | The amount and transfer on the report must match the records |
-| NEON, temporary | `NB-C14` | `TX-` + `ST-` | Any | Lasts **30 minutes**. Asking again on the same case renews it. `CONFIRM_FREEZE` with `NB-C14` before it ends: above 25,000 needs `F-`, otherwise `TX-` is enough |
+| NEON, temporary | `NB-C14` | `TX-` + `ST-` | Any | The document says 30 minutes, but the bank ends it after **20** (§4). Asking again on the same case renews it. `CONFIRM_FREEZE` with `NB-C14` before it ends: above 25,000 needs `F-`, otherwise `TX-` is enough |
 | OHB | `OH-M05` | `TX-` + account ID | No limit | From 23:30 to 06:00 add `"channel": "NIGHT"` (`OH-C07`). Never before 23:30. The basis stays `OH-M05` |
 | SKY | `SK-M01` | `TX-` + `ST-` | No limit | Its guide says it has not joined the shared connection. Still decide from `BANK_JOINED` |
 

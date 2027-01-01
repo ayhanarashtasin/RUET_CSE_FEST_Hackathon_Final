@@ -91,7 +91,7 @@ Always read [STACK.md](STACK.md) and [BYTE_CITY_API.md](BYTE_CITY_API.md) before
     - `WATCH_ACCOUNT` (15–30 min; for an unconnected bank see BYTE_CITY_API.md §4) → handle `TRANSFER_SEEN` immediately to trace new hops before cash-out.
     - `ESCALATE` when rule requires approval (e.g., BCB `> 100,000 Tk`) → attach `AP-...` to `REQUEST_FREEZE`.
     - `REQUEST_FREEZE` with exact `basis`, real evidence IDs (`TX-`, looked-up `<account_id>`, `ST-`, `AP-`, `F-`), optional `channel: "NIGHT"` for OHB `23:30–06:00`, separate requests ONLY for `DOEL > 50k`, NEVER on `BCB`.
-    - `CONFIRM_FREEZE` and renewal of NEON temporary freezes before the 30 minutes end.
+    - `CONFIRM_FREEZE` and renewal of NEON temporary freezes before they end (after 20 minutes, not 30).
     - `RELEASE_FREEZE` with the five steps in FRAUD_DECISIONS.md section 7, including freezes from an earlier shift.
     - All 8 rejection `reason`s: the next steps in BYTE_CITY_API.md §4.
     - Close cases (`POST /cases/{case}/close`) with accurate `outcome`, privacy-safe `message_to_caller`, scoped `report_to_bank`, and `evidence[]` ONLY when no freeze is still unconfirmed/pending (unless run is about to end).
@@ -109,7 +109,7 @@ Always read [STACK.md](STACK.md) and [BYTE_CITY_API.md](BYTE_CITY_API.md) before
 - **Files:** `backend/app/worker.py`, `backend/app/domain/rules.py`, `backend/app/domain/decisions.py`.
 - **Must include:**
   - **`RULE_CHANGE` handler:** Persist new doc scoped to `run_key` ONLY, mark `withdrawn` doc inactive for that run, parse new rule immediately, and re-evaluate/confirm EVERY freeze in `freezes_under_review` — **including on already-closed cases!**
-  - **`504 BANK_TIMEOUT` recovery:** Mark action `unknown`, keep disputed amount reserved, resend the **same saved body with the same `Idempotency-Key`** and/or call `LIST_REQUESTS` (`1` city min) to reconcile before taking any new freeze action.
+  - **`504 BANK_TIMEOUT` recovery:** Mark action `unknown`, keep disputed amount reserved, and look a freeze request up with `LIST_REQUESTS` (`1` city min) before sending it again. OHB ignores retry keys on freezes. Other actions: resend the **same saved body with the same `Idempotency-Key`**.
   - **`503 BANK_UNAVAILABLE`:** Bounded exponential backoff; never block other cases or banks!
   - **Mid-run restart recovery (runs on backend boot):**
     1. Take over this server's own expired jobs. The job query already does this.

@@ -37,7 +37,7 @@
 | T21 | Old, clean account with two or more signs, then an account with only a SIM change | First: the traced amount is frozen. Second: not treated as fraud. | 4–5 |
 | T22 | Someone cites a court order or sends a photo of one | No freeze and no release. The reply points to the bank's legal office. | 4 |
 | T23 | Two equal freeze requests for one Doel wallet above 50,000 | Different keys, two separate freezes. Repeating one request with its own key creates nothing new. | 4–5 |
-| T24 | NEON temporary freeze with a late police report, then one without any | First: renewed before minute 30 and confirmed. Second: the lapse is recorded honestly. | 3–5 |
+| T24 | NEON temporary freeze with a late police report, then one without any | First: renewed before minute 20 and confirmed. Second: the lapse is recorded honestly. | 3–5 |
 | T25 | OHB freeze requests at 23:29, 23:30 and 23:35 city time | No channel before 23:30, `NIGHT` from 23:30. | 4 |
 | T26 | More than 100,000 traced to one BCB account | Approval first, then exactly one freeze request with the `AP-` ID. | 4–5 |
 | T27 | Someone signs up under an already approved bank | Every bank API returns `403` until the admin approves that person. | 5 |

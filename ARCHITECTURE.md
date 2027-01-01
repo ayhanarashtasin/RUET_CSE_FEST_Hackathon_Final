@@ -66,7 +66,8 @@ When a bank sees an `Idempotency-Key` again, it gives back the **first** action 
 
 | Situation | Key |
 |---|---|
-| `504`, no answer, dropped connection, `503`, `429`, or a restart while the result is unknown | **Same key and the same saved body** |
+| `503`, `429` or no connection: it did not happen | **Same key and the same saved body**, at once |
+| `504`, a dropped connection, or a restart before the answer was saved: it may have happened | `REQUEST_FREEZE`: look it up with `LIST_REQUESTS` first, and send it again (same key, same body) only if it isn't there. Everything else: same key and same body |
 | The bank answered `REJECTED` and the corrected request is justified | Next generation |
 | Renewing a NEON temporary freeze, or confirming again after a rule change | Next generation |
 | Asking the same question again, a new watch after the old one ended, another `LIST_REQUESTS` | Next generation |
@@ -91,7 +92,8 @@ WHERE id = (
 RETURNING *;
 ```
 
-- Change one case at a time. In the transaction that reads the case and saves the decision, first call `pg_advisory_xact_lock(hashtext(run_key || ':' || case_id))`. Never hold it while waiting for a model or for the City.
+- Change one case at a time. So each case has **one job row** (`dedupe_key = {run_key}:case:{case_id}`), and every event only saves its facts and sets that job to due now. `advance(case_id)` then compares what should be in place with what is, starts what is missing and returns when to look again. It can run as often as you like.
+- An event can arrive while its case is being worked on. Then the job is `queued` again at once, and finishing the pass changes it only if it is still `running`. So no wake-up gets lost.
 - Poll for jobs. `LISTEN` and session locks don't work, because the database address goes through Neon's connection pool.
 
 ## City clock
@@ -100,13 +102,13 @@ RETURNING *;
 
 - Save `clock_city_at` and `clock_real_at` when `RUN_STARTED` arrives. Correct them with `at` from `GET /v1/runs/{run}` after a restart and shortly before a deadline.
 - Save every deadline as a city time. Convert it to real time only to schedule the job. The speed differs per run.
-- Use the city time, never the computer's clock, for the 23:30 rule at OHB and for Neon's 30 minutes.
+- Use the city time, never the computer's clock, for the 23:30 rule at OHB and for the 20 minutes of a temporary NEON freeze.
 
 ## Recovery decisions
 
 | Failure | Response |
 |---|---|
-| No bank reply after an action | Mark status unknown. Keep the amount reserved. Send the same saved body with the same key, or check with `LIST_REQUESTS`. Explain any remaining uncertainty. |
+| No bank reply after an action | Mark status unknown. Keep the amount reserved. Look a freeze request up with `LIST_REQUESTS` before sending it again. Send other actions again with the same key and body. Explain any remaining uncertainty. |
 | Definite rejection | Record the reason. Refresh the applicable document, evidence or approval. Correct the request only if conditions now justify it, with the next generation of the key. |
 | Bank unavailable | Continue unrelated work. Use bounded retries for safe reads within the remaining time. Avoid a retry loop that blocks the run. |
 | Restart before or after dispatch | Restore source identity, expire abandoned work leases, resume durable jobs, reconcile uncertain writes, recover missed City events and deduplicate overlap with live deliveries. |
