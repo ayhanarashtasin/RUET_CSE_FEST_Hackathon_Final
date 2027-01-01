@@ -85,6 +85,18 @@ async def _groq(model: str, system: str, data: str) -> httpx.Response:
     )
 
 
+async def check_keys() -> None:
+    """One tiny question to each provider. A wrong key would otherwise show only in how well messages are read."""
+    first = {model.provider: name for name, model in reversed(MODELS.items())}
+    for provider, name in first.items():
+        try:
+            ask_it = _google(name, "Answer with an empty JSON object.", "-", None) if provider == "google" else _groq(name, "Answer with an empty JSON object.", "-")
+            status = (await ask_it).status_code
+        except httpx.HTTPError as problem:
+            status = type(problem).__name__
+        log("model_check", model=name, status=status)
+
+
 def _read(provider: str, body: dict) -> tuple[str, int, int]:
     """Text, input tokens, output tokens."""
     if provider == "google":

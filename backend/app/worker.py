@@ -22,6 +22,7 @@ from .db import execute, pool
 from .domain import rules
 from .domain.cases import add_step, save_evidence, statement, taka, take_result, wake
 from .domain.decisions import NotYet, advance, download, receive_message
+from .llm.router import check_keys
 from .logging_utils import log
 
 WORKERS = 6
@@ -261,12 +262,23 @@ async def stay_awake(pause: float = 300) -> None:
                 log("stay_awake", level=logging.WARNING, error=type(problem).__name__)
 
 
+async def check_city() -> None:
+    """Shows at start whether CITY_URL and CITY_KEY work. Otherwise a wrong key would show only when the judges' run begins."""
+    try:
+        status = (await city.request("GET", "/documents", params={"limit": 1})).status_code
+    except CityError as problem:
+        status = problem
+    except httpx.HTTPError as problem:
+        status = type(problem).__name__
+    log("city_check", status=status)
+
+
 async def work() -> None:
     global _recovery_started
     if not _recovery_started:  # main.py starts several workers. The first one recovers, the others work already
         _recovery_started = True
         if "RENDER_EXTERNAL_URL" in os.environ:  # set by Render itself
-            _background.add(asyncio.create_task(stay_awake()))
+            _background.update(asyncio.create_task(check) for check in (stay_awake(), check_city(), check_keys()))
         for _ in range(5):
             try:
                 await recover()

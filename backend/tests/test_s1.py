@@ -194,6 +194,7 @@ def check_private_logs(output: io.StringIO) -> None:
     for phone in PHONES:
         assert scrub(f"call {phone} now") == "call [phone] now", "a phone number got through"
     assert scrub('{"phone": "x1", "run": "R-1"}') == '{"phone": [hidden], "run": "R-1"}'
+    assert scrub("failed to resolve host 'ep-a-b-pooler.c-7.aws.neon.tech'") == "failed to resolve host '[db host]'"
     log("check", text=TEXT, run="R-1")
     try:
         raise ValueError(TEXT)

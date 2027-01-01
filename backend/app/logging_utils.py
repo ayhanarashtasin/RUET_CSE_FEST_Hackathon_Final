@@ -1,7 +1,7 @@
 """The only way this app logs. Private data is kept out in three steps:
 
 1. log() prints an event name and fields from a fixed list. A payload or a customer's text has no field.
-2. Every line, also from uvicorn, httpx and psycopg, passes scrub(): keys, tokens, logins, phone numbers.
+2. Every line, also from uvicorn, httpx and psycopg, passes scrub(): keys, tokens, logins, phone numbers, the database host.
 3. An exception shows its type and where it happened, not its message. A message can quote the data.
 """
 
@@ -23,6 +23,7 @@ _BANGLA_DIGITS = str.maketrans("০১২৩৪৫৬৭৮৯", "0123456789")
 _GAP = r"[\s().-]{0,2}"
 
 _LOGIN_URL = re.compile(r"(?i)\b[a-z][a-z0-9+.-]{1,20}://[^\s/@]+@\S+")
+_DB_HOST = re.compile(r"(?i)\b(?:[\w-]+\.)+neon\.tech\b")  # psycopg names it when the database is away
 _BEARER = re.compile(r"(?i)\bbearer\s+\S+")
 _NAMED = re.compile(
     r"""(?ix) ( ["']? [\w-]{0,40} (?:phone|mobile|msisdn|contact|token|key|secret|password|auth) [\w-]{0,40} ["']? \s*[:=]\s* )
@@ -37,7 +38,7 @@ _PHONE = re.compile(
 def scrub(text: str) -> str:
     for secret in _SECRETS:
         text = text.replace(secret, "[secret]")
-    text = _LOGIN_URL.sub("[url]", text)
+    text = _DB_HOST.sub("[db host]", _LOGIN_URL.sub("[url]", text))
     text = _BEARER.sub("Bearer [secret]", text)
     text = _NAMED.sub(r"\1[hidden]", text)
     return _PHONE.sub("[phone]", text.translate(_BANGLA_DIGITS))
