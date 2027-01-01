@@ -1,5 +1,6 @@
 """Run from backend with the S6 server listening on 8001 against Neon dev."""
 import secrets
+from datetime import datetime
 import sys
 from pathlib import Path
 
@@ -46,6 +47,10 @@ def fixtures(conn):
                (%s,%s,1,'2027-01-01 08:00+06','RECEIVED','private-bcb',NULL,'BCB','["BCB"]')
     """, (run, shared, run, shared))
     conn.execute("""
+        UPDATE case_steps SET doc_refs='[{"doc_id":"D-1","other":"hidden-detail"}]',
+            evidence_refs='["F-1"]' WHERE run_key=%s AND seq=2
+    """, (run,))
+    conn.execute("""
         INSERT INTO case_messages(run_key,case_id,message_id,bank_id,raw_text,attachments)
         VALUES (%s,%s,'MSG-1','BCB','private-bcb','[{"id":"F-1","name":"private-bcb.pdf"}]')
     """, (run, shared))
@@ -61,12 +66,71 @@ def fixtures(conn):
         INSERT INTO freezes(run_key,case_id,freeze_id,bank_id,account_id,amount,kind,status,expires_city_at)
         VALUES (%s,%s,'FZ-1','NEON','private-neon',7000,'TEMPORARY','UNDER_REVIEW','2027-01-01 08:30+06')
     """, (run, shared))
+    conn.execute("""
+        INSERT INTO official_documents(run_key,doc_id,bank_id,title,raw_text,is_authorized)
+        VALUES (%s,'TEST-A','BCB','BCB update','private-bcb',true),
+               (%s,'TEST-B','NEON','NEON update','private-neon',true),
+               (%s,'TEST-C','CITY','Shared rule','public',true)
+    """, (run, run, run))
+    conn.execute("""
+        INSERT INTO llm_calls(run_key,case_id,provider,model,cost_usd,status)
+        VALUES (%s,%s,'test','test',0.002345,'ok'),(%s,NULL,'test','test',0.000111,'ok')
+    """, (run, shared, run))
+    conn.execute("""
+        INSERT INTO actions(run_key,case_id,intent_key,bank_id,account_id,action_type,status,request_body)
+        VALUES (%s,%s,%s,'BCB','private-bcb','FREEZE','rejected','private-bcb')
+    """, (run, shared, run))
     return private, shared
 
 
 def blocked(token, case):
-    for method, path in [("GET", "cases"), ("GET", f"cases/{case}")]:
-        request(method, "portal/" + path, token, 403)
+    routes = [("GET", "cases"), ("GET", f"cases/{case}"), ("GET", "documents"),
+              ("GET", "notices"), ("POST", "notices"), ("PUT", "notices/0"), ("DELETE", "notices/0")]
+    for method, path in routes:
+        body = {"title": "Test", "content": "Blocked"} if method in ("POST", "PUT") else {}
+        request(method, "portal/" + path, token, 403, **body)
+
+
+def check_views(admin, bcb, neon, shared):
+    banks = request("GET", "admin/banks", admin)
+    assert {b["bank_id"] for b in banks} == {"BCB", "NEON", "DOEL", "OHB", "SKY"}
+    for suffix in ("", "?failures=true"):
+        feed = request("GET", "admin/activity" + suffix, admin)
+        assert any(row["case_id"] == shared and row["status"] == "rejected" for row in feed["items"])
+        assert "private-bcb" not in str(feed)
+    summary = request("GET", "admin/cost", admin)
+    assert summary["shared"] >= 0.000111
+    assert round(sum(c["usd"] for c in summary["cases"]) + summary["shared"], 6) == summary["total"]
+    case = request("GET", f"admin/cases/{shared}", admin)
+    assert "private-" not in str(case) and case["case"]["cost_usd"] == 0.002345
+    assert next(c for c in summary["cases"] if c["id"] == shared)["usd"] == 0.002345
+    for token, bank in [(bcb, "BCB"), (neon, "NEON")]:
+        docs = request("GET", "portal/documents", token)
+        assert all(d["bank_id"] in (bank,"CITY") for d in docs)
+        assert {d["bank_id"] for d in docs if d["city_run_id"] == run} == {bank, "CITY"}
+        request("POST", "portal/documents", token, 405)
+        request("GET", "admin/cost", token, 403)
+    print("Admin visibility, failure feed, cost reconciliation and read-only documents passed.")
+
+
+def check_notices(token, neon):
+    path = "portal/notices"
+    body = {"title": run, "content": "Fictional test notice"}
+    request("POST", path, token, 422, bank_id="NEON", **body)
+    request("POST", path, token, 422, title=" ", content=" ")
+    notice = request("POST", path, token, 201, **body)
+    item = path + "/" + str(notice["id"])
+    assert notice in request("GET", path, token)
+    assert notice not in request("GET", path, neon)
+    request("PUT", item, neon, 404, **body)
+    request("DELETE", item, neon, 404)
+    body["content"] = "Updated fictional test"
+    updated = request("PUT", item, token, **body)
+    assert updated in request("GET", path, token)
+    request("DELETE", item, token)
+    assert updated not in request("GET", path, token)
+    request("PUT", item, token, 404, **body)
+    print("Notice ownership, add, replace and removal passed. Customer replies require the engine.")
 
 
 def check(conn):
@@ -80,15 +144,23 @@ def check(conn):
     request("GET", "portal/cases", admin, 403)
     request("GET", "admin/people", bcb, 403)
     request("GET", f"portal/cases/{private}", neon, 404)
+    check_views(admin, bcb, neon, shared)
     ids = [c["id"] for c in request("GET", "portal/cases", neon)["cases"]]
     assert shared in ids and private not in ids
     n = request("GET", path, neon)
     b = request("GET", path, bcb)
     assert "private-bcb" not in str(n) and "private-neon" not in str(b)
     assert not n["messages"] and not n["evidence"] and b["messages"][0]["attachments"]
+    assert b["steps"][1]["doc_refs"] == ["D-1"] and b["steps"][1]["evidence_refs"] == ["F-1"]
+    assert "hidden-detail" not in str(b)
     assert [s["seq"] for s in b["steps"]] == [1, 2]
     assert [s["step_type"] for s in n["steps"]] == ["NEW_KIND"]
-    assert n["holds"][0]["amount"] == 7000 and n["case"]["city_now"].startswith("2027-01-01T02:")
+    assert n["holds"][0]["amount"] == 7000
+    # Compare against this run's accelerated clock independently of the DB timezone.
+    now = conn.execute("""
+        SELECT clock_city_at + (now()-clock_real_at)*6 FROM runs WHERE run_key=%s
+    """, (run,)).fetchone()[0]
+    assert abs((now - datetime.fromisoformat(n["case"]["city_now"])).total_seconds()) < 90
     assert conn.execute("SELECT status FROM bank_portal_status WHERE bank_id='NEON'").fetchone() == ("approved",)
     try:
         request("PATCH", "admin/banks/NEON", admin, status="suspended")
@@ -108,6 +180,7 @@ def check(conn):
     request("PATCH", person, token, 403, status="approved")
     request("PATCH", person, admin, status="approved")
     request("GET", f"portal/cases/{private}", token)
+    check_notices(token, neon)
     request("PATCH", person, admin, status="suspended")
     blocked(token, private)
     print("Gate 2: pending, approved and suspended person on the same session passed.")
@@ -121,8 +194,10 @@ if __name__ == "__main__":
             check(conn)
         finally:
             with conn.transaction():
-                for table in ("evidence", "case_transfers", "case_messages", "case_steps", "freezes", "cases", "runs"):
+                for table in ("actions", "llm_calls", "official_documents", "evidence", "case_transfers", "case_messages", "case_steps", "freezes", "cases", "runs"):
                     conn.execute(sql.SQL("DELETE FROM {} WHERE run_key=%s").format(sql.Identifier(table)), (run,))
+                conn.execute("DELETE FROM bank_notices WHERE title=%s AND updated_by IN "
+                             "(SELECT id FROM users WHERE email=%s)", (run, email))
                 conn.execute("DELETE FROM users WHERE email=%s", (email,))
             http.close()
             print("Removed only this test's fixtures and user.")

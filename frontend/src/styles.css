@@ -626,3 +626,35 @@ a.row:hover {
     font-size: 16px;
   }
 }
+
+details:not(:last-child) {
+  border-bottom: 1px solid var(--line);
+}
+summary {
+  cursor: pointer;
+}
+summary:hover,
+details[open] summary {
+  background: #fffbf1;
+}
+details[open] summary svg:last-child {
+  transform: rotate(180deg);
+}
+.row .back {
+  margin: 0;
+}
+button:disabled {
+  cursor: default;
+}
+@media (max-width: 580px) {
+  nav .wrap {
+    flex-wrap: wrap;
+    gap: 0 12px;
+  }
+  nav a {
+    padding: 12px 2px 9px;
+  }
+  .row svg {
+    flex-shrink: 0;
+  }
+}

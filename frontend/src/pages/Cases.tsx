@@ -95,8 +95,12 @@ type Detail = {
   }[];
 };
 
-const run = (r: Run) => r.city_run_id + " · " + r.epoch + " / " + r.run_status;
-const active = (h: Hold) => h.status === "ACTIVE" && !elapsed(h);
+const run = (r: Run) =>
+  r.city_run_id + " · " + "Epoch " + r.epoch + " / " + r.run_status;
+const active = (h: Hold) =>
+  h.status === "ACTIVE" &&
+  !elapsed(h) &&
+  !(h.kind === "TEMPORARY" && h.run_status === "ended");
 const elapsed = (h: Hold) =>
   !!h.expires_city_at &&
   !!h.city_now &&
@@ -105,13 +109,12 @@ const urgent = (h: Hold) =>
   h.run_status !== "ended" &&
   (h.status === "UNDER_REVIEW" ||
     (h.kind === "TEMPORARY" && ["STARTING", "ACTIVE"].includes(h.status)));
-function deadline(h: Hold) {
-  if (!h.expires_city_at) return "No expiry recorded";
+function deadline(h: Run, at: string) {
   const remaining = h.city_now
-    ? (Date.parse(h.expires_city_at) - Date.parse(h.city_now)) / 60000
+    ? (Date.parse(at) - Date.parse(h.city_now)) / 60000
     : null;
   return (
-    stamp(h.expires_city_at) +
+    stamp(at) +
     (remaining === null
       ? ""
       : remaining <= 0
@@ -129,7 +132,7 @@ function Flags({ c, holds }: { c: Case; holds: Hold[] }) {
     </div>
   );
 }
-function Holds({ holds }: { holds: Hold[] }) {
+function Holds({ holds, cases }: { holds: Hold[]; cases?: Map<number, Case> }) {
   return (
     <section className="panel">
       <h2>Freezes</h2>
@@ -148,13 +151,19 @@ function Holds({ holds }: { holds: Hold[] }) {
                   .filter(Boolean)
                   .join(" · ")}
               </p>
+              {cases && h.case_id != null && (
+                <a className="back mt-2" href={"#cases/" + h.case_id}>
+                  {cases.get(h.case_id)?.city_case_id || "#" + h.case_id}{" "}
+                  <ChevronRight size={15} />
+                </a>
+              )}
               {h.case_id == null && <small>{run(h)} · Earlier shift</small>}
             </div>
             {h.expires_city_at && (
               <span className={urgent(h) ? "warn" : ""}>
                 {["RELEASED", "LAPSED"].includes(h.status)
                   ? stamp(h.expires_city_at)
-                  : deadline(h)}
+                  : deadline(h, h.expires_city_at)}
               </span>
             )}
           </div>
@@ -173,7 +182,13 @@ export function Worklist() {
   const { data } = state;
   if (!data) return <Loading {...state} />;
   const { cases, holds } = data;
-  const byCase = (c: Case) => holds.filter((h) => h.case_id === c.id);
+  const grouped = new Map<number, Hold[]>();
+  for (const h of holds) {
+    if (h.case_id == null) continue;
+    if (!grouped.has(h.case_id)) grouped.set(h.case_id, []);
+    grouped.get(h.case_id)!.push(h);
+  }
+  const byCase = (c: Case) => grouped.get(c.id) ?? [];
   const hot = (c: Case) => c.is_urgent || byCase(c).some(urgent);
   const results = cases.filter(
     (c) =>
@@ -188,6 +203,7 @@ export function Worklist() {
         .toLowerCase()
         .includes(query.toLowerCase().trim()),
   );
+  const matching = new Map(results.map((c) => [c.id, c]));
   return (
     <>
       <Heading title="Case worklist" refresh={state.refresh}>
@@ -256,6 +272,13 @@ export function Worklist() {
               (a, b) =>
                 Date.parse(a.expires_city_at) - Date.parse(b.expires_city_at),
             )[0];
+          const end =
+            c.run_status === "running" && c.status === "open"
+              ? c.ends_at
+              : null;
+          const runFirst =
+            end &&
+            (!next || Date.parse(end) < Date.parse(next.expires_city_at));
           return (
             <a key={c.id} className="casegrid" href={"#cases/" + c.id}>
               <div>
@@ -282,8 +305,12 @@ export function Worklist() {
                 </p>
               </div>
               <div>
-                {next ? (
-                  <span className="warn">{deadline(next)}</span>
+                {runFirst && end ? (
+                  <span>Run ends {deadline(c, end)}</span>
+                ) : next ? (
+                  <span className="warn">
+                    {deadline(next, next.expires_city_at)}
+                  </span>
                 ) : local.some((h) => h.status === "UNDER_REVIEW") ? (
                   "Under review"
                 ) : (
@@ -296,8 +323,9 @@ export function Worklist() {
         })}
       </section>
       <Holds
+        cases={matching}
         holds={holds.filter(
-          (h) => h.case_id == null || results.some((c) => c.id === h.case_id),
+          (h) => h.case_id == null || matching.has(h.case_id),
         )}
       />
     </>
@@ -387,7 +415,9 @@ export function CasePage({
                     <p className="warn">Unsure · {s.uncertainty}</p>
                   )}
                   {!!s.doc_refs?.length && (
-                    <p>Documents · {refs(s.doc_refs)}</p>
+                    <p>
+                      <a href="#documents">Documents</a> · {refs(s.doc_refs)}
+                    </p>
                   )}
                   {!!s.evidence_refs?.length && (
                     <p>Evidence · {refs(s.evidence_refs)}</p>

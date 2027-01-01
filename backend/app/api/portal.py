@@ -1,5 +1,6 @@
 """Bank views. Select public fields explicitly, never forward raw engine records."""
 from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, ConfigDict, Field
 
 from .. import db
 from .auth import officer
@@ -16,7 +17,8 @@ RUN = """
 CASE = f"""
     SELECT c.run_key,c.id,c.city_case_id,c.primary_bank_id,c.outcome,c.status,c.is_urgent,
            c.has_uncertainty,c.disputed_amount,c.created_at,c.updated_at,
-           c.estimated_llm_cost_usd::float8 AS cost_usd,{RUN},
+           coalesce((SELECT sum(cost_usd) FROM llm_calls WHERE case_id=c.id),
+                    c.estimated_llm_cost_usd)::float8 AS cost_usd,{RUN},
            last_step.step_type AS last_step,last_step.city_time AS last_time,
            (SELECT count(*) FROM actions a WHERE a.case_id=c.id AND a.run_key=c.run_key
             AND a.bank_id=%(bank)s AND a.status IN ('pending','sent','queued','unknown')) AS pending
@@ -80,6 +82,13 @@ async def detail(case_id: int, user=Depends(officer)):
             return await (await conn.execute(sql, params)).fetchall()
 
         steps = await rows(STEPS)
+        # Engine references may be IDs or objects. Never pass nested file or
+        # customer metadata through an otherwise visible step.
+        for step in steps:
+            for field, key in (("doc_refs", "doc_id"), ("evidence_refs", "evidence_id")):
+                refs = step[field] or []
+                ids = (ref.get(key, ref.get("id")) if isinstance(ref, dict) else ref for ref in refs)
+                step[field] = [item for item in ids if isinstance(item, (int, str))]
         holds = await rows(HOLDS + " AND f.case_id=%(id)s ORDER BY f.id")
         messages = await rows("""
             SELECT message_id,city_time,language,raw_text,attachments FROM case_messages
@@ -110,3 +119,65 @@ async def detail(case_id: int, user=Depends(officer)):
         """)
     return dict(case=case, steps=steps, holds=holds, messages=messages,
                 evidence=evidence, transfers=transfers, actions=actions)
+
+
+@router.get("/documents")
+async def documents(user=Depends(officer)):
+    async with db.pool.connection() as conn:
+        return await (await conn.execute("""
+            SELECT d.id,d.doc_id,d.bank_id,d.title,d.language,d.effective_from,
+                   d.supersedes_doc_id,d.is_active,d.is_authorized,d.withdrawn_at,
+                   d.source_format,d.raw_text,d.run_key='BASELINE' AS baseline,
+                   r.city_run_id,r.epoch
+            FROM official_documents d LEFT JOIN runs r USING(run_key)
+            WHERE d.bank_id IN (%s,'CITY')
+            ORDER BY d.run_key='BASELINE',r.created_at DESC,d.bank_id,d.doc_id
+        """, (user["bank_id"],))).fetchall()
+
+
+class Notice(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    title: str = Field(min_length=1, max_length=140, pattern=r"^[^\x00]+$")
+    content: str = Field(min_length=1, max_length=5000, pattern=r"^[^\x00]+$")
+
+
+@router.get("/notices")
+async def notices(user=Depends(officer)):
+    async with db.pool.connection() as conn:
+        return await (await conn.execute("""
+            SELECT id,title,content,updated_at FROM bank_notices
+            WHERE bank_id=%s AND is_active ORDER BY updated_at DESC,id DESC
+        """, (user["bank_id"],))).fetchall()
+
+
+@router.post("/notices", status_code=201)
+async def add_notice(form: Notice, user=Depends(officer)):
+    async with db.pool.connection() as conn:
+        return await (await conn.execute("""
+            INSERT INTO bank_notices(bank_id,title,content,updated_by)
+            VALUES (%s,%s,%s,%s) RETURNING id,title,content,updated_at
+        """, (user["bank_id"], form.title, form.content, user["id"]))).fetchone()
+
+
+@router.put("/notices/{notice_id}")
+async def replace_notice(notice_id: int, form: Notice, user=Depends(officer)):
+    async with db.pool.connection() as conn:
+        row = await (await conn.execute("""
+            UPDATE bank_notices SET title=%s,content=%s,updated_by=%s,updated_at=now()
+            WHERE id=%s AND bank_id=%s AND is_active RETURNING id,title,content,updated_at
+        """, (form.title, form.content, user["id"], notice_id, user["bank_id"]))).fetchone()
+    if not row:
+        raise HTTPException(404, "Notice not found.")
+    return row
+
+
+@router.delete("/notices/{notice_id}")
+async def remove_notice(notice_id: int, user=Depends(officer)):
+    async with db.pool.connection() as conn:
+        row = await (await conn.execute("""
+            UPDATE bank_notices SET is_active=false,updated_by=%s,updated_at=now()
+            WHERE id=%s AND bank_id=%s AND is_active RETURNING id
+        """, (user["id"], notice_id, user["bank_id"]))).fetchone()
+    if not row:
+        raise HTTPException(404, "Notice not found.")
+    return row

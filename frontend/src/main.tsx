@@ -1,8 +1,21 @@
 import { useState, useEffect } from "react";
 import { createRoot } from "react-dom/client";
-import { LogOut, Users, FolderOpen, ShieldCheck } from "lucide-react";
+import {
+  LogOut,
+  Users,
+  FolderOpen,
+  ShieldCheck,
+  Landmark,
+  Activity as Pulse,
+  TriangleAlert,
+  Coins,
+  BookOpen,
+  Megaphone,
+} from "lucide-react";
 import { api, session, type User } from "./lib/api";
 import { Brand } from "./ui";
+import { Documents, Notices } from "./pages/Library";
+import { Activity, Cost } from "./pages/Operations";
 import Login from "./pages/Login";
 import { Worklist, CasePage } from "./pages/Cases";
 import { Access } from "./pages/Access";
@@ -59,9 +72,35 @@ function App() {
   const admin = user.role === "admin";
   const [page, id] = route.split("/");
   const menu = admin
-    ? [["people", "People", Users] as const]
-    : [["cases", "Worklist", FolderOpen] as const];
-  const current = menu.find(([key]) => key === page)?.[0] || menu[0][0];
+    ? ([
+        ["people", "People", Users],
+        ["banks", "Banks", Landmark],
+        ["activity", "Activity", Pulse],
+        ["failures", "Failures", TriangleAlert],
+        ["cost", "Model cost", Coins],
+      ] as const)
+    : ([
+        ["cases", "Worklist", FolderOpen],
+        ["documents", "Documents", BookOpen],
+        ["notices", "Notices", Megaphone],
+      ] as const);
+  const current =
+    admin && page === "inspect"
+      ? "cost"
+      : menu.find(([key]) => key === page)?.[0] || menu[0][0];
+  const detail = id && /^\d+$/.test(id);
+  function content() {
+    if (admin) {
+      if (page === "inspect" && detail) return <CasePage admin id={id} />;
+      if (page === "cost") return <Cost />;
+      if (page === "activity" || page === "failures")
+        return <Activity failures={page === "failures"} />;
+      return <Access banks={page === "banks"} />;
+    }
+    if (page === "documents") return <Documents />;
+    if (page === "notices") return <Notices />;
+    return page === "cases" && detail ? <CasePage id={id} /> : <Worklist />;
+  }
   return (
     <>
       <header>
@@ -112,13 +151,7 @@ function App() {
             </div>
           </nav>
           <main className="wrap" key={route}>
-            {admin ? (
-              <Access />
-            ) : page === "cases" && id && /^\d+$/.test(id) ? (
-              <CasePage id={id} />
-            ) : (
-              <Worklist />
-            )}
+            {content()}
           </main>
         </>
       )}
