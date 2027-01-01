@@ -81,10 +81,12 @@ async def add_step(run_key: str, case_id: int, key: str, kind: str, title: str, 
                    bank: str | None = None, docs=(), evidence=(), action_id: int | None = None, result: str | None = None,
                    uncertainty: str | None = None) -> None:
     """Title and reason are read by every bank in `banks`: no name, phone number, balance or message text."""
+    seen_by = sorted({b for b in banks if b and b != "CASH"})
     await execute(ADD_STEP, {
-        "run_key": run_key, "case_id": case_id, "key": key, "kind": kind, "title": title, "reason": reason, "at": at, "bank": bank,
+        "run_key": run_key, "case_id": case_id, "key": key, "kind": kind, "title": title, "reason": reason, "at": at,
+        "bank": bank if len(seen_by) < 2 else None,  # a shared step belongs to no single bank, otherwise the portal hides its text from the others
         "uncertainty": uncertainty, "docs": Jsonb([d for d in docs if d]), "evidence": Jsonb(list(dict.fromkeys(evidence))),
-        "action_id": action_id, "result": result, "banks": Jsonb(sorted({b for b in banks if b and b != "CASH"})),
+        "action_id": action_id, "result": result, "banks": Jsonb(seen_by),
     })
 
 
@@ -268,8 +270,8 @@ class Case:
                 else:
                     await self.note(added=[*self.state.get("added", []), message["message_id"]])
 
-    async def close(self, outcome: str, to_caller: str, report: dict, evidence, reason: str) -> None:
-        """`report` becomes the bank's report: its values in order, one line each."""
+    async def close(self, outcome: str, to_caller: str, report: dict, evidence, reason: str, in_english: str = "") -> None:
+        """`report` becomes the bank's report: its values in order, one line each. `in_english`: `to_caller` for the timeline."""
         text = "\n".join(f"{name}: {value}" for name, value in report.items() if value)
         await self.save(outcome=outcome, caller_reply=to_caller, bank_report=report, summary=reason)
         try:
@@ -279,9 +281,20 @@ class Case:
             if problem.code != "CASE_CLOSED":  # otherwise an earlier attempt closed it
                 raise
         await self.step("closed", "CLOSE", f"Case closed: {outcome.replace('_', ' ').lower()}", reason, banks=self.row["involved_banks"],
-                        evidence=evidence, result=outcome, uncertainty=self.row["uncertainty_note"])
-        await self.save(status="closed", closed_city_at=self.now, closed_at=datetime.now().astimezone())
+                        evidence=evidence, result="closed", uncertainty=self.row["uncertainty_note"])
+        await self.step("told", "REPLY", "What the caller was told", in_english or to_caller, banks=[self.bank], bank=self.bank)
+        # Why another bank's account looks honest is in that bank's own steps.
+        lines = [f"{name}: {str(value).rstrip('.')}." for name, value in report.items() if value and name != "Not frozen"]
+        await self.step("report", "BANK_REPORT", "Report to the bank", " ".join(lines), banks=[self.bank], bank=self.bank)
+        await self.save(status="closed", is_urgent=False, closed_city_at=self.now, closed_at=datetime.now().astimezone())
         log("case_closed", run=self.run_key, case=self.id, status=outcome)
+
+
+def confirmed_meanwhile(row: dict, freezes: list[dict]) -> bool:
+    """A request to extend a freeze that the bank refused only because the freeze had already become permanent."""
+    return row["action_type"] == "REQUEST_FREEZE" and any(
+        (f["account_id"], f["amount"], f["kind"], f["status"]) == (row["account_id"], row["amount"], "PERMANENT", "ACTIVE")
+        and f["started_city_at"] and f["started_city_at"] < row["started_city_at"] for f in freezes)
 
 
 def is_lost(row: dict) -> bool:
@@ -337,6 +350,8 @@ async def save_result(row: dict, result: dict, at: datetime) -> None:
         short = result.get("kind") == "TEMPORARY"
         title = f"{bank} refused the freeze" if refused else f"{bank} {'extended the temporary freeze on' if result.get('renewed') else 'froze'} {taka(row['amount'])}"
         reason = REFUSALS.get(result.get("reason"), "") if refused else "It is temporary and ends unless it is confirmed in time." if short else "The freeze is permanent."
+        if refused and confirmed_meanwhile(row, await execute("SELECT * FROM freezes WHERE case_id = %s", [case_id])):
+            title, reason = f"{bank} did not extend the temporary freeze", "It had already become permanent, so nothing is missing."
     elif kind == "CONFIRM_FREEZE":
         title = f"{bank} refused the confirmation" if refused else f"{bank} confirmed the freeze of {taka(row['amount'] or 0)}"
         reason = REFUSALS.get(result.get("reason"), "") if refused else "The freeze is permanent now."

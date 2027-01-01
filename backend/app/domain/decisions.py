@@ -14,7 +14,8 @@ from psycopg.types.json import Jsonb
 from ..city_client import CityError, city
 from ..db import execute, pool
 from ..logging_utils import log
-from .cases import HOLDING, IN_PROGRESS, Case, add_step, load_run, save_evidence, taka, wake
+from .cases import HOLDING, IN_PROGRESS, Case, add_step, confirmed_meanwhile, load_run, save_evidence, taka, wake
+from .corrections import matching_reviews, record_review
 from .intake import AnswerFacts, Claims, FileFacts, answer_question, read_answer, read_file, read_message
 from .judge import Verdict, judge_account, judge_claim, judge_release
 from .rules import ACCOUNT_CHECK, APPROVAL, POLICE_REPORT, STATEMENT, TRACE
@@ -28,6 +29,13 @@ RENEW_BEFORE = 10  # city minutes before a temporary freeze ends. A renewal take
 STARTS_AFTER = {"DOEL": 2}  # city minutes. Until then an accepted freeze protects nothing (BYTE_CITY_API.md §4)
 WATCH = 20  # city minutes
 TRIES = 4  # freeze requests for one account, if the bank keeps refusing
+SECOND_LOOK = {  # what an officer's correction can ask for, and what was done about it
+    "authority": "Compared the caller's login with the account's owner again.",
+    "attribution": "Followed the money again with fresh records and counted again what is still there.",
+    "ordinary_payment": "Compared the payment with the usual payments again, with more answers from the caller.",
+    "evidence": "Checked the documents in force and the evidence of this case again.",
+    "release": "Judged the reason for the freeze and its amount again.",
+}
 WALLETS_FIRST = {"DOEL": 0}  # usually emptied sooner than bank accounts (CN-03)
 
 
@@ -577,7 +585,7 @@ async def settle(case: Case, facts: Facts, money: Trace, verdicts: dict[str, Ver
     working = [a for a in case.actions if a["status"] in IN_PROGRESS and a["action_type"] != "WATCH_ACCOUNT"]
     loose = [money.nodes[a] for a, v in verdicts.items() if v.decision == "FREEZE" and await still_free(case, money.nodes[a]) > 0]
     watched = [money.nodes[a] for a, v in verdicts.items() if v.decision != "FREEZE" and money.nodes[a].reached > money.nodes[a].moved_on]
-    await case.save(is_urgent=bool(loose) or unsure > 0)
+    await case.save(is_urgent=bool(loose) or unsure > 0 or any(a["action_type"] == "REQUEST_FREEZE" for a in working))
     for node in watched:
         await watch(case, node)
     # An account that looks honest gets one watch's time to show otherwise.
@@ -597,19 +605,50 @@ async def settle(case: Case, facts: Facts, money: Trace, verdicts: dict[str, Ver
                         reason.strip(), frozen=sure, loss=money.loss, honest=honest)
 
 
-async def finish(case: Case, facts: Facts, outcome: str, text: str, evidence: list[str], reason: str, *, frozen: int = 0, loss: int = 0, honest=()) -> None:
+async def finish(case: Case, facts: Facts, outcome: str, text: str, evidence: list[str], reason: str, *, frozen: int = 0, loss: int = 0, honest=()) -> float | None:
+    if outcome != "DUPLICATE" and await second_look(case, facts, outcome, reason):
+        return LOOK_AGAIN
     amount = loss or case.row["disputed_amount"] or 0
     if not facts.own and text not in ("REPORT_RECEIVED", "NOT_OWNER"):
         text = "REPORT_RECEIVED"  # CN-02 2.3: somebody else learns only that the report was received
     freezes = [f"{taka(f['amount'])} at {f['bank_id']} under {f['basis_doc_id']} ({f['freeze_id']}, {f['status'].lower()}, {f['kind'].lower()})" for f in case.freezes]
-    refused = [f"{a['bank_id']}: {a['rejection_reason']}" for a in case.actions if a["status"] == "rejected" and a["rejection_reason"]]
+    refused = [f"{a['bank_id']}: {a['rejection_reason']}" for a in case.actions
+               if a["status"] == "rejected" and a["rejection_reason"] and not confirmed_meanwhile(a, case.freezes)]
     report = {"Reported": taka(amount) if amount else "no amount", "Result": reason, "Why": case.state.get("why") if case.state.get("why") != reason else "",
               "Path of the money": "; ".join(case.state.get("path", [])),
               "Freezes": "; ".join(freezes), "Not frozen": "; ".join(honest), "Refused requests": "; ".join(refused),
               "Still uncertain": case.row["uncertainty_note"]}
     said = [e["evidence_id"] for e in case.evidence]
     figures = {} if facts.shared else {"frozen": frozen, "loss": loss, "amount": amount}  # a relative in the case may not learn amounts
-    await case.close(outcome, caller_message(text, facts.language, **figures), report, [*evidence, *said], reason)
+    await case.close(outcome, caller_message(text, facts.language, **figures), report, [*evidence, *said], reason,
+                     in_english=caller_message(text, "en", **figures))
+
+
+async def second_look(case: Case, facts: Facts, outcome: str, reason: str) -> bool:
+    """An officer marked a decision in an earlier, similar case as wrong: make sure of that point before this one is decided.
+
+    The whole case is examined once more with fresh records, and a payment also with two more answers from the caller. Freezes don't
+    wait for it. A correction is neither a fact nor a permission: the same rules decide again. True while the second look is to come.
+    """
+    if case.minutes_left <= LAST_CALL:
+        return False
+    async with pool.connection() as conn:
+        found = [(bank, review) for bank in case.row["involved_banks"] for review in await matching_reviews(conn, case.id, bank)]
+    if not found:
+        return False
+    waiting = False
+    if case.row["kind"] == "THEFT" and any(review.category == "ordinary_payment" for _, review in found):
+        waiting = any([await case.ask(info, "An officer's correction in a similar case asks for a closer look.") for info in ("RECIPIENT", "RECENT_ACTIVITY")])
+    first = case.state.get("first_look")
+    if not first:
+        await case.note(first_look=[outcome, reason])
+    if waiting or not first:
+        return True
+    result = "The result stayed the same" if first == [outcome, reason] else f"Before, the result was: {first[1]} Now"
+    for bank, review in found:
+        async with pool.connection() as conn, conn.transaction():
+            await record_review(conn, case.id, bank, review, f"{SECOND_LOOK[review.category]} {result}: {reason}")
+    return False
 
 
 # A request to lift a freeze ---------------------------------------------------------------------------------------
@@ -661,6 +700,8 @@ async def release(case: Case) -> float | None:
         said = next((e["evidence_id"] for e in case.evidence if e["info"] == "SOURCE_OF_MONEY" and e["kind"] == "STATEMENT"), None)
         ids = {TRACE: refs, ACCOUNT_CHECK: [account], STATEMENT: [said] if said else []}
         if all(ids.get(need) for need in rule.evidence):
+            if await second_look(case, facts, "RELEASED", verdict.reason):
+                return LOOK_AGAIN
             await case.act("RELEASE_FREEZE", {"freeze_id": held["freeze_id"], "reason": verdict.reason, "evidence": [i for need in rule.evidence for i in ids[need]]},
                            f"Asked {bank} to lift the freeze of {taka(held['amount'])}", verdict.reason, banks=[bank], bank=bank, docs=[rule.doc_id],
                            amount=held["amount"], account_id=account)

@@ -146,6 +146,8 @@ If our own freeze turns out to be wrong, release it without waiting for a compla
 
 A timeout leaves the result unknown. Follow [ARCHITECTURE.md](ARCHITECTURE.md) before retrying. Reassess when evidence, transfers, rules or complaints arrive. Permanent inaction and blanket freezing both fail the product goal.
 
+**Officer corrections (B4).** An officer can mark a decision in a closed case as wrong, and say what should be checked again. Before a later case is decided, the engine looks for corrections from earlier cases with the same pattern at one of its banks. If there is one, the whole case is examined once more with fresh records. If the officer asked for a closer look at the payment, the caller also gets two more questions (`RECIPIENT`, `RECENT_ACTIVITY`). A freeze never waits for this, and in the last minutes of a run it is skipped. A correction is neither a fact nor a permission: the same official rules decide again. The timeline shows which correction was used, what was checked and whether the result changed.
+
 ## 8. Record the decision
 
 For each decision retain the city time, facts, conflicting claims, relevant evidence IDs, bank, document ID and version, supported amount, alternative considered, remaining uncertainty, action state, actual result and next deadline. Save which steps of section 4 held, which explanation was considered and which signs were counted. Use concise reasons an officer can verify. Give the caller a privacy-safe update and the bank an appropriately scoped report. Close through the documented API. Never claim a pending hold succeeded or promise reimbursement. Returning funds belongs to the banks.

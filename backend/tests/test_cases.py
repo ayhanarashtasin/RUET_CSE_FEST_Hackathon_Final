@@ -1,4 +1,4 @@
-"""Self-check for the case engine: uv run python tests/test_cases.py [theft] [rule_change] [restart] [split]   (needs the dev database)
+"""Self-check for the case engine: uv run python tests/test_cases.py [theft] [rule_change] [restart] [split] [correction]   (needs the dev database)
 
 A small stand-in City plays the bank. It can do what the real Runner does only now and then: lose an answer (504), be down (503),
 change a rule after a case is closed. No model is called. Everything it writes is deleted at the end.
@@ -276,6 +276,34 @@ async def check_split() -> None:
     assert city.cases["K-1"]["closed"]["outcome"] == "RECOVERED", city.cases
 
 
+async def check_correction() -> None:
+    """An officer corrected an earlier case. A similar one is looked at twice, with two more answers from the caller. Its freeze doesn't wait for that."""
+    city = StandInCity()
+    city.answers = {"HOW_IT_HAPPENED": "keu phone kore code nilo", "RECIPIENT": "chini na", "RECENT_ACTIVITY": "shudhu beton"}
+    await begin(city)
+    await report(city)
+    await city.later(8)
+    earlier = await one("SELECT id FROM cases WHERE starts_with(run_key, %(source)s) AND status = 'closed'")
+    correction = (await db.execute(
+        """INSERT INTO officer_corrections (source_case_id, bank_id, officer_user_id, pattern_tags, wrong_decision, correction_note)
+           VALUES (%s, 'BCB', 0, '["local_transfer", "ordinary_payment"]', 'Step 1', 'Ask more') RETURNING id""", [earlier["id"]]))[0]["id"]
+    try:
+        city.accounts |= {"BC-5": account("BCB", "SALARY", "victim2"), "BC-6": account("BCB", "SALARY", "mule2", balance=61000)}
+        city.pay("TX-5", city.now - timedelta(minutes=2), "BC-5", "BC-6", 60000)
+        await report(city, "MSG-5", "TX-5", "victim2", ("BC-5",))
+        await city.later(7)
+        assert len(city.freezes) == 2 and not city.cases["K-2"]["closed"], (city.freezes, city.cases)
+        await city.later(8)
+        assert city.cases["K-2"]["closed"]["outcome"] == "RECOVERED", city.cases
+        asked = [(a["case_id"], a["body"]["info"]) for a in city.actions.values() if a["type"] == "ASK_CALLER"]
+        assert sorted(asked) == [("K-1", "HOW_IT_HAPPENED"), ("K-2", "HOW_IT_HAPPENED"), ("K-2", "RECENT_ACTIVITY"), ("K-2", "RECIPIENT")], asked
+        applied = await db.execute("SELECT * FROM case_applied_corrections WHERE correction_id = %s", [correction])
+        assert len(applied) == 1 and applied[0]["case_id"] != earlier["id"] and "stayed the same" in applied[0]["how_applied"], applied
+    finally:
+        await db.execute("DELETE FROM case_applied_corrections WHERE correction_id = %s", [correction])
+        await db.execute("DELETE FROM officer_corrections WHERE id = %s", [correction])
+
+
 async def no_model_message(_run, message, _files) -> Claims:
     return Claims(intent="THEFT", language="banglish", how="NOT_ME", amount=60000, transfer_ids=[message["transfer_ref"]])
 
@@ -293,7 +321,7 @@ async def main() -> None:
     worker._recovery_started = True
     await db.start()
     try:
-        for check in [c for c in (check_theft, check_rule_change, check_restart, check_split) if not sys.argv[1:] or c.__name__.removeprefix("check_") in sys.argv[1:]]:
+        for check in [c for c in (check_theft, check_rule_change, check_restart, check_split, check_correction) if not sys.argv[1:] or c.__name__.removeprefix("check_") in sys.argv[1:]]:
             started = time.perf_counter()
             await check()
             print(f"ok  {check.__name__} ({time.perf_counter() - started:.0f} s): {check.__doc__}", flush=True)
