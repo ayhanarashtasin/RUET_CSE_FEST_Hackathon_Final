@@ -80,14 +80,18 @@ async def wake(*case_ids: int | None) -> None:
 async def add_step(run_key: str, case_id: int, key: str, kind: str, title: str, reason: str = "", *, at: datetime, banks,
                    bank: str | None = None, docs=(), evidence=(), action_id: int | None = None, result: str | None = None,
                    uncertainty: str | None = None) -> None:
-    """Title and reason are read by every bank in `banks`: no name, phone number, balance or message text."""
-    seen_by = sorted({b for b in banks if b and b != "CASH"})
-    await execute(ADD_STEP, {
-        "run_key": run_key, "case_id": case_id, "key": key, "kind": kind, "title": title, "reason": reason, "at": at,
-        "bank": bank if len(seen_by) < 2 else None,  # a shared step belongs to no single bank, otherwise the portal hides its text from the others
-        "uncertainty": uncertainty, "docs": Jsonb([d for d in docs if d]), "evidence": Jsonb(list(dict.fromkeys(evidence))),
-        "action_id": action_id, "result": result, "banks": Jsonb(seen_by),
-    })
+    """Title and reason are read by every bank in `banks`: no name, phone number, balance or message text.
+
+    The rest can hold account numbers of the acting `bank`. The other banks get a line of their own without it.
+    """
+    line = {"run_key": run_key, "case_id": case_id, "kind": kind, "title": title, "reason": reason, "at": at}
+    others = sorted({b for b in banks if b and b != "CASH"} - {bank})
+    if others:
+        await execute(ADD_STEP, {**line, "key": f"{key}:others", "bank": None, "uncertainty": None, "docs": Jsonb([]), "evidence": Jsonb([]),
+                                 "action_id": None, "result": None, "banks": Jsonb(others)})
+    if bank:
+        await execute(ADD_STEP, {**line, "key": key, "bank": bank, "uncertainty": uncertainty, "docs": Jsonb([d for d in docs if d]),
+                                 "evidence": Jsonb(list(dict.fromkeys(evidence))), "action_id": action_id, "result": result, "banks": Jsonb([bank])})
 
 
 class Case:
@@ -280,12 +284,12 @@ class Case:
         except CityError as problem:
             if problem.code != "CASE_CLOSED":  # otherwise an earlier attempt closed it
                 raise
-        await self.step("closed", "CLOSE", f"Case closed: {outcome.replace('_', ' ').lower()}", reason, banks=self.row["involved_banks"],
-                        evidence=evidence, result="closed", uncertainty=self.row["uncertainty_note"])
+        await self.step("closed", "CLOSE", f"Case closed: {outcome.replace('_', ' ').lower()}", reason, banks=self.row["involved_banks"])
         await self.step("told", "REPLY", "What the caller was told", in_english or to_caller, banks=[self.bank], bank=self.bank)
         # Why another bank's account looks honest is in that bank's own steps.
         lines = [f"{name}: {str(value).rstrip('.')}." for name, value in report.items() if value and name != "Not frozen"]
-        await self.step("report", "BANK_REPORT", "Report to the bank", " ".join(lines), banks=[self.bank], bank=self.bank)
+        await self.step("report", "BANK_REPORT", "Report to the bank", " ".join(lines), banks=[self.bank], bank=self.bank,
+                        evidence=[*self.state.get("debits", []), *(e["evidence_id"] for e in self.evidence)])
         await self.save(status="closed", is_urgent=False, closed_city_at=self.now, closed_at=datetime.now().astimezone())
         log("case_closed", run=self.run_key, case=self.id, status=outcome)
 
@@ -403,8 +407,10 @@ async def save_result(row: dict, result: dict, at: datetime) -> None:
                 await conn.execute("UPDATE freezes SET status = 'LAPSED', updated_at = now() WHERE run_key = %s AND freeze_id = %s",
                                    [run_key, row["freeze_id"]])
     if title:
-        seen = await execute("SELECT visible_banks FROM case_steps WHERE action_id = %s ORDER BY id LIMIT 1", [row["id"]])
-        await add_step(run_key, case_id, f"result:{row['id']}", kind, title, reason, at=at, banks=seen[0]["visible_banks"] if seen else [bank],
+        asked = f"action:{row['id']}"
+        seen = await execute("SELECT DISTINCT jsonb_array_elements_text(visible_banks) AS bank FROM case_steps WHERE case_id = %s AND step_key IN (%s, %s)",
+                             [case_id, asked, f"{asked}:others"])
+        await add_step(run_key, case_id, f"result:{row['id']}", kind, title, reason, at=at, banks=[s["bank"] for s in seen],
                        bank=bank, docs=[row["doc_id"]], evidence=ids, action_id=row["id"], result="rejected" if refused else (status or "done").lower())
 
 

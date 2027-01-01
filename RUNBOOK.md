@@ -10,6 +10,7 @@
 - [ ] Rehearse the local integration in [BYTE_CITY_API.md](BYTE_CITY_API.md). Run at judging speed and preserve test evidence. Render can't reach the Runner on a laptop, so do the full run with the same Docker image on a laptop ([TASKS.md](TASKS.md), S8).
 - [ ] Check the full event route from the public internet. The brief allows HTTP or HTTPS. Prefer HTTPS. Send the documented method and check that there is no redirect, login page or trailing-slash rewrite. Avoid sending fabricated actions to the Evaluator.
 - [ ] Configure the emailed Evaluator `CITY_URL` and `CITY_KEY` securely on the deployed backend. Use the Evaluator key, not the local registration key. Verify an authenticated `GET /v1/documents` succeeds. Only organizers start evaluation.
+- [ ] Check that the Evaluator has the same documents. In a terminal window used only for this, in `backend/`, set `CITY_URL` and `CITY_KEY` to the Evaluator's values and run `uv run python ../scripts/prepare_documents.py`. If `git status` shows no change in `data/prepared_documents.json`, nothing is to do. Otherwise commit and push that file before 4 PM. Close the window afterwards, so that no laptop keeps the Evaluator's key.
 - [ ] Sign in using one admin and two approved officer accounts for BCB and NEON. Verify server-side bank isolation and activity from persistent records. Use event-only passwords.
 - [ ] Check the deployed revision against GitHub. Confirm judges can open the repository and links. Finalize any diagrams and record the exact deployed revision before 4 PM.
 - [ ] Before 4 PM, stop the backend on every laptop, including copies started by Docker or an AI agent. Keep them off until the presentations end.
@@ -100,7 +101,7 @@ The portal tests use temporary fictional rows. Run `uv run python tests/test_s7.
 
 ### Merge contract for the decision engine
 
-The engine owner must wire the two async functions in `backend/app/domain/corrections.py` into the decision path. These hooks use an existing dict-row database connection. The portal never writes an application record.
+The engine calls the two async functions in `backend/app/domain/corrections.py` from `second_look()` in `domain/decisions.py`, before a case closes and before a freeze is lifted. They use an existing dict-row database connection. The portal never writes an application record.
 
 - After recording trace facts and before a decision, call `await matching_reviews(conn, case_id, bank)`. For each review, use `review.category` to rerun the indicated verification or include its fixed `review.instruction` in the reasoning step. Use only the engine’s own evidence, authority and rule checks to decide.
 - After actually performing the check, call `await record_review(conn, case_id, bank, review, how_applied)` in the transaction saving the decision. Give a bank-safe explanation based on what happened. Skip this call for a mere match or an unavailable check. Repeated application of the same correction to a case is idempotent.

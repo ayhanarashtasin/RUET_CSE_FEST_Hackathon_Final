@@ -180,7 +180,7 @@ Always read [STACK.md](STACK.md) and [BYTE_CITY_API.md](BYTE_CITY_API.md) before
 - Push final code + `docs/ARCHITECTURE_DIAGRAMS.md` (matching actual shipped code!). Make sure the judges can open the GitHub repository. Before making it public, check that no commit contains `.env`, a key or the scanned brief.
 - Set emailed Evaluator `CITY_URL` and `CITY_KEY` on Render, verify `GET /v1/documents` returns `200`. `DATABASE_URL` on Render stays Neon `main`.
 - Verify `POST https://<render-url>/events` directly (no redirect, returns `401` without key, `200` with `CONNECTION_CHECK`).
-- Enable free 5-minute keep-alive ping to `GET /health` (`cron-job.org` / UptimeRobot).
+- The service keeps itself awake with a request to its own `/health` every 5 minutes. As a second safety net, add a free 5-minute monitor for `GET /health` (UptimeRobot / `cron-job.org`).
 - Test all 3 judge logins (Admin, `BCB`, `NEON`) on deployed URL and rehearse exact Render Stop/Restart steps (record in [RUNBOOK.md](RUNBOOK.md)).
 - Stop the backend on every laptop before **4:00 PM** and keep it off until the presentations end.
 - Submit Google Form before **3:50 PM** — **STOP ALL CODE CHANGES AT 4:00 PM!**

@@ -192,7 +192,7 @@ async def advance(case_id: int) -> float | None:
     case = await Case.load(case_id)
     if case.row["status"] == "closed":
         reviewed = [f for f in case.freezes if f["status"] == "UNDER_REVIEW"]
-        if not reviewed or case.run["status"] == "ended":
+        if not reviewed or case.row["kind"] != "THEFT" or case.run["status"] == "ended":
             return None
         await case.catch_up()
         await read_evidence(case)
@@ -245,7 +245,9 @@ async def read_evidence(case: Case) -> None:
         else:
             facts = await read_answer(case.run_key, case.id, row["message_id"], row["info"], row["text"] or "")
         row["extracted_json"] = facts.model_dump(mode="json")
-        await execute("UPDATE evidence SET extracted_json = %s WHERE id = %s", [Jsonb(row["extracted_json"]), row["id"]])
+        # `text` is what the officer of the customer's bank reads: also a file's text, but never a one-time code.
+        shown = facts.text if row["kind"] == "FILE" else "A code was sent." if row["info"] == "ONE_TIME_CODE" else row["text"]
+        await execute("UPDATE evidence SET extracted_json = %s, text = %s WHERE id = %s", [Jsonb(row["extracted_json"]), shown, row["id"]])
 
 
 class Facts:
@@ -630,7 +632,7 @@ async def second_look(case: Case, facts: Facts, outcome: str, reason: str) -> bo
     The whole case is examined once more with fresh records, and a payment also with two more answers from the caller. Freezes don't
     wait for it. A correction is neither a fact nor a permission: the same rules decide again. True while the second look is to come.
     """
-    if case.minutes_left <= LAST_CALL:
+    if case.minutes_left <= LAST_CALL + 10:  # two more answers take 5 minutes, lifting a freeze 2
         return False
     async with pool.connection() as conn:
         found = [(bank, review) for bank in case.row["involved_banks"] for review in await matching_reviews(conn, case.id, bank)]
@@ -666,9 +668,9 @@ async def release(case: Case) -> float | None:
     await case.step("freeze", "RELEASE", f"{taka(held['amount'])} is frozen at {bank}", f"The freeze was made under {held['basis']}.", banks=[bank],
                     bank=bank, docs=[held["basis"]], evidence=[account])
     await execute(
-        """INSERT INTO freezes (run_key, freeze_id, bank_id, account_id, amount, kind, status, basis_doc_id) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
-           ON CONFLICT (run_key, freeze_id) DO NOTHING""",
-        [case.run_key, held["freeze_id"], bank, account, held["amount"], held["kind"], held["status"], held["basis"]])
+        """INSERT INTO freezes (run_key, freeze_id, case_id, bank_id, account_id, amount, kind, status, basis_doc_id)
+           VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) ON CONFLICT (run_key, freeze_id) DO NOTHING""",
+        [case.run_key, held["freeze_id"], case.id, bank, account, held["amount"], held["kind"], held["status"], held["basis"]])
 
     lifted = case.done("RELEASE_FREEZE", freeze_id=held["freeze_id"])
     if lifted and lifted[-1]["status"] in IN_PROGRESS and not hurry:
@@ -689,7 +691,8 @@ async def release(case: Case) -> float | None:
         return await finish(case, facts, "RELEASE_REFUSED", "NOT_OWNER", [account], "The caller could not show that the account is theirs.")
     answer = facts.answers.get("SOURCE_OF_MONEY") or AnswerFacts()
     verdict = await judge_release(case.look, account, held, answer.payer, answer.purpose, case.now)
-    ours = await execute("SELECT c.id FROM freezes f JOIN cases c ON c.id = f.case_id WHERE f.run_key = %s AND f.freeze_id = %s", [case.run_key, held["freeze_id"]])
+    ours = await execute("SELECT c.id FROM freezes f JOIN cases c ON c.id = f.case_id WHERE f.run_key = %s AND f.freeze_id = %s AND c.kind = 'THEFT'",
+                         [case.run_key, held["freeze_id"]])
     if ours:
         verdict = Verdict("KEEP", "The frozen money belongs to a theft that the records support.", evidence=verdict.evidence)
     await case.step(f"release:{verdict.decision}", "JUDGE_RELEASE", "The explanation fits the records" if verdict.decision == "RELEASE" else "The explanation does not fit the records",

@@ -274,6 +274,12 @@ async def check_split() -> None:
     sent = {key: city.actions[action]["body"]["amount"] for key, action in city.keys.items() if city.actions[action]["type"] == "REQUEST_FREEZE"}
     assert list(sent.values()) == [50000, 50000] and len(city.freezes) == 2, (sent, city.freezes)
     assert city.cases["K-1"]["closed"]["outcome"] == "RECOVERED", city.cases
+    # Both banks read what happened. Account numbers, freezes and rules stay with their own bank.
+    steps = await db.execute("SELECT title, visible_banks, doc_refs || evidence_refs AS refs FROM case_steps WHERE starts_with(run_key, %s)", [settings.source_id])
+    bcb, doel = ([s for s in steps if bank in s["visible_banks"]] for bank in ("BCB", "DOEL"))
+    assert {"Asked DOEL to freeze 50,000 Tk", "DOEL froze 50,000 Tk", "Case closed: recovered"} <= {s["title"] for s in bcb} & {s["title"] for s in doel}, steps
+    assert any(ref == "DW-3" for s in doel for ref in s["refs"]), doel
+    assert not any(ref.startswith(("DW-", "FZ-")) for s in bcb for ref in s["refs"]) and not any(ref.startswith("BC-") for s in doel for ref in s["refs"]), steps
 
 
 async def check_correction() -> None:

@@ -9,8 +9,11 @@ import asyncio
 import hashlib
 import json
 import logging
+import os
 import time
 from collections import defaultdict
+
+import httpx
 
 from .api.events import Event, save
 from .city_client import CityError, city
@@ -27,6 +30,7 @@ AFTER_FAILURE = 8  # seconds until a case is looked at again
 
 _one_at_a_time: dict[int | str, asyncio.Lock] = defaultdict(asyncio.Lock)  # for each case, and for the rule changes of each run
 _recovery_started = False
+_background: set[asyncio.Task] = set()  # asyncio itself keeps no strong reference to a task
 
 # From ARCHITECTURE.md, "Which jobs a worker may take".
 CLAIM = """
@@ -246,10 +250,23 @@ async def recover() -> None:
         log("recovered", run=run["run_key"], count=len(missed), status=there["status"])
 
 
+async def stay_awake(pause: float = 300) -> None:
+    """Render's free plan stops a service that gets no request from outside for 15 minutes. One to our own public address counts."""
+    async with httpx.AsyncClient(timeout=30) as web:
+        while True:
+            await asyncio.sleep(pause)
+            try:
+                log("stay_awake", status=(await web.get(f"{os.environ['RENDER_EXTERNAL_URL']}/health")).status_code)
+            except httpx.HTTPError as problem:
+                log("stay_awake", level=logging.WARNING, error=type(problem).__name__)
+
+
 async def work() -> None:
     global _recovery_started
     if not _recovery_started:  # main.py starts several workers. The first one recovers, the others work already
         _recovery_started = True
+        if "RENDER_EXTERNAL_URL" in os.environ:  # set by Render itself
+            _background.add(asyncio.create_task(stay_awake()))
         for _ in range(5):
             try:
                 await recover()

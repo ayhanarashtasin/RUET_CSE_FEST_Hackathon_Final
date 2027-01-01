@@ -10,7 +10,7 @@ One service for the five fictional banks of Byte City. People report stolen mone
 - **Explanations:** every step is saved with its reason, documents and evidence, as it happens.
 - **Failures:** events are saved before they are answered. After a crash the service fetches what it missed and carries on. A freeze request without an answer is looked up in the bank's list before it is sent again, so money isn't frozen twice.
 - Logs contain no keys, tokens, phone numbers or customer text.
-- **Portals:** the admin approves and suspends people, and sees activity, failures and what the models cost. An officer sees only the cases of their own bank: the timeline, freezes, a map of the money, linked cases and the official documents. Officers can write notices for customers and mark a decision in a closed case as wrong.
+- **Portals:** the admin approves and suspends people, and sees activity, failures and what the models cost. An officer sees only the cases of their own bank: the timeline, freezes, a map of the money, linked cases and the official documents. Officers can write notices for customers and mark a decision in a closed case as wrong. Before a later, similar case closes, that point is then checked a second time.
 
 A language model only reads: it turns messages and scans into data. Permissions, amounts, evidence and deadlines are plain code. If no model answers, simple rules in code read the text.
 
