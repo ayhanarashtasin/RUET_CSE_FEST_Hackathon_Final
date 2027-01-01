@@ -1,0 +1,11 @@
+# Secrets and private files must never reach an image
+.env
+.env.*
+CamScanner*
+
+.git
+**/.venv
+**/__pycache__
+**/node_modules
+frontend/dist
+*.log

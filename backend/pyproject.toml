@@ -1,0 +1,16 @@
+[project]
+name = "golden-hour"
+version = "0.1.0"
+description = "Golden Hour: investigates suspected theft across Byte City's five banks"
+requires-python = ">=3.11,<3.12"
+dependencies = [
+    "fastapi>=0.170.9",
+    "httpx>=0.29.0",
+    "psycopg-pool>=3.3.4",
+    "psycopg[binary]>=3.3.11",
+    "pydantic>=2.14.4",
+    "uvicorn>=0.58.0",
+]
+
+[tool.uv]
+package = false
