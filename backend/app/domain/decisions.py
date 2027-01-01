@@ -520,8 +520,9 @@ async def freeze(case: Case, facts: Facts, node: Node, amount: int) -> None:
         fields = {"account_id": account, "amount": min(size, amount - start), "basis": rule.doc_id, "evidence": evidence}
         if rule.channel:
             fields["channel"] = rule.channel
-        if any(a["status"] == "rejected" and json.loads(a["request_body"]) == {"type": "REQUEST_FREEZE", **fields} for a in earlier):
-            continue  # the bank has already refused exactly this
+        if any(a["status"] == "rejected" and a["rejection_reason"] != "WRONG_CHANNEL" and json.loads(a["request_body"]) == {"type": "REQUEST_FREEZE", **fields}
+               for a in earlier):
+            continue  # the bank has already refused exactly this. Only the channel can be right at another hour
         await case.note(frozen=sorted({*case.state.get("frozen", []), account}))
         # The reason is for both banks. What speaks against the account is in its own bank's steps.
         await case.act("REQUEST_FREEZE", fields, f"Asked {bank} to freeze {taka(fields['amount'])}", "Stolen money from the reported payment is still there.",
@@ -600,10 +601,11 @@ async def settle(case: Case, facts: Facts, money: Trace, verdicts: dict[str, Ver
         notes.append(f"{taka(unsure)} is held only for a while, because the evidence for a lasting freeze did not arrive.")
     await case.save(has_uncertainty=bool(notes), uncertainty_note=" ".join(dict.fromkeys(notes)) or None)
     outcome = "RECOVERED" if sure >= money.loss else "PARTIAL" if sure else "LOST"
+    text = "UNFINISHED" if outcome == "LOST" and unsure else outcome  # some of it is still held: "it was taken out" would be wrong
     honest = [f"{n.bank}: {verdicts[n.account_id].reason}" for n in watched]
     reason = f"{taka(sure)} of {taka(money.loss)} is frozen. " + (f"{taka(money.cashed_out)} had already been taken out in cash." if money.cashed_out else "")
     used = [i for a in case.actions if a["status"] == "succeeded" for i in a["evidence_ids"]]
-    return await finish(case, facts, outcome, outcome, [*case.state["debits"], *(e.ref for e in money.edges if e.ref in case.state["edges"]), *used],
+    return await finish(case, facts, outcome, text, [*case.state["debits"], *(e.ref for e in money.edges if e.ref in case.state["edges"]), *used],
                         reason.strip(), frozen=sure, loss=money.loss, honest=honest)
 
 

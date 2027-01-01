@@ -66,7 +66,7 @@ Only `POST .../actions` has a city-minute delay. All other routes respond immedi
 - `POST /v1/runs` *(Runner only; 403 on Evaluator)*: `{"problem": "test-1", "team_url": "...", "seconds_per_minute": 9}` → `201 {"run_id": "R-1"}`.
 - `POST /v1/runs/{run}/stop` *(Runner only)* → `200 {"run_id": "R-1", "status": "ENDED"}`.
 - `POST /v1/runs/{run}/banks/{bank}/connect`: `{"token": "..."}` → `200 {"bank": "BCB", "connected": true}`.
-- `GET /v1/runs/{run}` → `{run_id, status: JOINING|RUNNING|ENDED, at, ends_at, messages[], cases[{case_id, opened_at, closed_at, outcome, message_ids[], action_ids[], freeze_ids[]}]}`. `at` is the city time now: use it to correct your clock.
+- `GET /v1/runs/{run}` → `{run_id, status: JOINING|RUNNING|ENDED, at, ends_at, messages[], cases[{case_id, opened_at, closed_at, outcome, message_ids[], action_ids[], freeze_ids[]}]}`. `at` is the city time now, to the second: use it to correct your clock. The Runner's clock stops while its computer sleeps.
 - `GET /v1/runs/{run}/inbox?after={n}` → `{events: [...]}` — **Primary restart catch-up endpoint!**
 - `GET /v1/runs/{run}/documents?issuer=&format=&limit=50&offset=0` → Run-specific docs with `withdrawn_at`.
 - `GET /v1/runs/{run}/actions/{action}` → `{action_id, case_id, type, started_at, ready_at, result|null}`.

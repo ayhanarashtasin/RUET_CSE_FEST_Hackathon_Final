@@ -100,7 +100,7 @@ RETURNING *;
 
 `city_now = clock_city_at + (real_now - clock_real_at) × 60 / seconds_per_minute`
 
-- Save `clock_city_at` and `clock_real_at` when `RUN_STARTED` arrives. Correct them with `at` from `GET /v1/runs/{run}` after a restart and shortly before a deadline.
+- Save `clock_city_at` and `clock_real_at` when `RUN_STARTED` arrives. Compare them with `at` from `GET /v1/runs/{run}` after a restart and then every 15 seconds while a case is worked on. Correct a difference of more than one city minute. The City's clock can stop while ours goes on: a closed laptop lid once put ours 21 minutes ahead, and two thefts were lost because of it.
 - Save every deadline as a city time. Convert it to real time only to schedule the job. The speed differs per run.
 - Use the city time, never the computer's clock, for the 23:30 rule at OHB and for the 20 minutes of a temporary NEON freeze.
 

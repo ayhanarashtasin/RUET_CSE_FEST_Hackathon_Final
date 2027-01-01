@@ -1,4 +1,4 @@
-"""Self-check for the case engine: uv run python tests/test_cases.py [theft] [rule_change] [restart] [split] [correction]   (needs the dev database)
+"""Self-check for the case engine: uv run python tests/test_cases.py [theft] [rule_change] [restart] [split] [correction] [clock] [held]   (needs the dev database)
 
 A small stand-in City plays the bank. It can do what the real Runner does only now and then: lose an answer (504), be down (503),
 change a rule after a case is closed. No model is called. Everything it writes is deleted at the end.
@@ -24,10 +24,12 @@ from app.api.events import Event, save  # noqa: E402
 from app.config import settings  # noqa: E402
 from app.domain import cases, decisions  # noqa: E402
 from app.domain.intake import AnswerFacts, Claims, FileFacts  # noqa: E402
+from app.domain.texts import caller_message  # noqa: E402
 
 BDT = timezone(timedelta(hours=6))
 START = datetime(2027, 1, 1, 22, 50, tzinfo=BDT)
 END = START + timedelta(minutes=75)
+NIGHT = START + timedelta(minutes=40)  # 23:30: from then on OHB wants the channel NIGHT
 
 
 def account(bank: str, kind: str, owner: str, **fields) -> dict:
@@ -42,7 +44,7 @@ class StandInCity:
     def __init__(self):
         self.now, self.n = START, 0
         self.accounts, self.transfers, self.cases, self.actions, self.keys, self.freezes = {}, {}, {}, {}, {}, {}
-        self.replies, self.answers, self.lose, self.down = {}, {}, 0, 0
+        self.replies, self.answers, self.lose, self.down, self.says, self.kind = {}, {}, 0, 0, None, "PERMANENT"
 
     async def __call__(self, request: httpx.Request) -> httpx.Response:
         path, body = request.url.path.split("/R-1", 1)[-1], json.loads(request.content or b"{}")
@@ -56,6 +58,8 @@ class StandInCity:
         if found := re.fullmatch(r"/transfers/(.+)", path):
             known = self.transfers.get(found[1])
             return httpx.Response(200, json=known) if known else httpx.Response(404, json={"error": "TRANSFER_NOT_FOUND"})
+        if path == "":
+            return httpx.Response(200, json={"run_id": "R-1", "status": "RUNNING", "at": self.says or self.now.isoformat(), "ends_at": END.isoformat()})
         if path == "/cases":
             self.cases[case := f"K-{len(self.cases) + 1}"] = {"messages": body["message_ids"], "closed": None}
             return httpx.Response(201, json={"case_id": case})
@@ -124,13 +128,17 @@ class StandInCity:
             return {"account_id": body["account_id"], "ends_at": (self.now + timedelta(minutes=body["minutes"])).isoformat()}
         if body["type"] == "REQUEST_FREEZE":
             holder = self.accounts[body["account_id"]]
+            if holder["bank"] == "OHB" and (body.get("channel") == "NIGHT") != (datetime.fromisoformat(action["sent_at"]) >= NIGHT):
+                return {"status": "REJECTED", "reason": "WRONG_CHANNEL"}
             if holder["balance"] - sum(f["amount"] for f in holder["freezes"]) < body["amount"]:
                 return {"status": "REJECTED", "reason": "INSUFFICIENT_BALANCE"}
-            freeze = {"freeze_id": f"FZ-{len(self.freezes) + 1}", "account_id": body["account_id"], "amount": body["amount"], "kind": "PERMANENT",
+            freeze = {"freeze_id": f"FZ-{len(self.freezes) + 1}", "account_id": body["account_id"], "amount": body["amount"], "kind": self.kind,
                       "basis": body["basis"], "status": "ACTIVE"}
             self.freezes[freeze["freeze_id"]] = {**freeze, "case": action["case_id"]}
             holder["freezes"].append(freeze)
-            return {"status": "ACCEPTED", "freeze_id": freeze["freeze_id"], "kind": "PERMANENT"}
+            return {"status": "ACCEPTED", "freeze_id": freeze["freeze_id"], "kind": self.kind}
+        if body["type"] == "CONFIRM_FREEZE" and self.kind == "TEMPORARY":
+            return {"status": "REJECTED", "reason": "EVIDENCE_MISSING"}
         if body["type"] == "CONFIRM_FREEZE":
             self.freezes[body["freeze_id"]]["status"] = "ACTIVE"
             return {"status": "ACCEPTED", "freeze_id": body["freeze_id"], "kind": "PERMANENT"}
@@ -310,6 +318,44 @@ async def check_correction() -> None:
         await db.execute("DELETE FROM officer_corrections WHERE id = %s", [correction])
 
 
+async def check_clock() -> None:
+    """The City's clock stood still while ours went on: corrected, and a freeze refused because of it is asked for again."""
+    city = StandInCity()
+    city.answers = {"HOW_IT_HAPPENED": "keu phone kore code nilo"}
+    await begin(city)
+    city.accounts["OH-2"] = account("OHB", "SALARY", "mule", balance=61000)
+    city.transfers.clear()
+    city.pay("TX-2", city.now - timedelta(minutes=3), "BC-1", "OH-2", 60000)
+    run_key = (await one("SELECT run_key FROM runs WHERE source_id = %(source)s"))["run_key"]
+    await db.execute("UPDATE runs SET clock_city_at = clock_city_at + interval '35 minutes' WHERE run_key = %s", [run_key])
+    cases._clock_checked[run_key] = time.time()  # the last look was a moment ago, so this message is still handled with the wrong clock
+    await report(city, ref="TX-2")
+    assert [r.get("channel") for r in city.requests("REQUEST_FREEZE")] == ["NIGHT"], "the wrong clock should have led to the wrong channel"
+    for city.says in ("soon", "23:25", None):  # a useless answer must not stop the cases
+        cases._clock_checked.clear()
+        await cases.load_run(run_key)
+    assert abs((await cases.load_run(run_key))["city_now"] - city.now) < timedelta(minutes=1), "the clock was not corrected"
+    city.now = NIGHT + timedelta(minutes=1)
+    await city.later(1)  # the refusal arrives
+    await city.later(15)
+    assert [r.get("channel") for r in city.requests("REQUEST_FREEZE")] == ["NIGHT", "NIGHT"], "now the same request is right"
+    closed = [c["closed"]["outcome"] for c in city.cases.values() if c["closed"]]
+    assert closed == ["RECOVERED"], closed
+
+
+async def check_held() -> None:
+    """The bank never makes its freeze lasting. The case still closes in time, and the customer isn't told that the money was taken out."""
+    city = StandInCity()
+    city.answers, city.kind = {"HOW_IT_HAPPENED": "keu phone kore code nilo"}, "TEMPORARY"
+    await begin(city)
+    await report(city)
+    await city.later(61)
+    closed = [c["closed"] for c in city.cases.values()]
+    assert [c and c["outcome"] for c in closed] == ["LOST"], closed
+    assert closed[0]["message_to_caller"] == caller_message("UNFINISHED", "banglish"), closed[0]["message_to_caller"]
+    assert "held only for a while" in closed[0]["report_to_bank"], closed[0]["report_to_bank"]
+
+
 async def no_model_message(_run, message, _files) -> Claims:
     return Claims(intent="THEFT", language="banglish", how="NOT_ME", amount=60000, transfer_ids=[message["transfer_ref"]])
 
@@ -327,7 +373,7 @@ async def main() -> None:
     worker._recovery_started = True
     await db.start()
     try:
-        for check in [c for c in (check_theft, check_rule_change, check_restart, check_split, check_correction) if not sys.argv[1:] or c.__name__.removeprefix("check_") in sys.argv[1:]]:
+        for check in [c for c in (check_theft, check_rule_change, check_restart, check_split, check_correction, check_clock, check_held) if not sys.argv[1:] or c.__name__.removeprefix("check_") in sys.argv[1:]]:
             started = time.perf_counter()
             await check()
             print(f"ok  {check.__name__} ({time.perf_counter() - started:.0f} s): {check.__doc__}", flush=True)

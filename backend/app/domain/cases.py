@@ -6,6 +6,9 @@ Everything is saved with its own key before it is sent. So a pass over a case th
 import asyncio
 import hashlib
 import json
+import logging
+import time
+from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 
 import httpx
@@ -18,6 +21,9 @@ from . import rules
 from .tracer import Lookup
 
 CITY_ZONE = timezone(timedelta(hours=6))
+CLOCK_CHECK = 15  # real seconds until we compare our clock with the City's again
+_clock_checked: dict[str, float] = {}
+_clock_lock: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
 HOLDING = ("STARTING", "ACTIVE", "UNDER_REVIEW")
 IN_PROGRESS = ("queued", "sent", "pending", "unknown")
 NOT_ARRIVED = ("BANK_UNAVAILABLE", "SLOW_DOWN", "NOT_CONNECTED", "NOT_LISTED")  # sure that the bank doesn't have the request: send it again
@@ -68,7 +74,27 @@ def taka(amount: int) -> str:
 
 
 async def load_run(run_key: str) -> dict:
+    """The run, with the City's time as `city_now`."""
+    async with _clock_lock[run_key]:  # nobody decides with a wrong clock while it is being corrected
+        if time.time() - _clock_checked.get(run_key, 0) > CLOCK_CHECK:
+            await check_clock(run_key)
+            _clock_checked[run_key] = time.time()
     return (await execute(RUN, {"run_key": run_key}))[0]
+
+
+async def check_clock(run_key: str) -> None:
+    """The City's clock can stop while ours goes on, for example when its computer sleeps. Rules and the last call depend on the hour."""
+    run = (await execute(RUN, {"run_key": run_key}))[0]
+    if run["status"] != "running" or run["city_now"] is None:
+        return
+    try:
+        there = datetime.fromisoformat((await city.request("GET", f"/runs/{run['city_run_id']}", timeout=3)).json()["at"])
+        ahead = (run["city_now"] - there) / timedelta(minutes=1)
+    except (CityError, httpx.HTTPError, KeyError, TypeError, ValueError):
+        return  # no usable answer: our own clock is good enough, and the next look comes soon
+    if abs(ahead) > 1:
+        log("clock_corrected", level=logging.WARNING, run=run_key, count=round(ahead))
+        await execute("UPDATE runs SET clock_city_at = %s, clock_real_at = now(), updated_at = now() WHERE run_key = %s", [there, run_key])
 
 
 async def wake(*case_ids: int | None) -> None:
